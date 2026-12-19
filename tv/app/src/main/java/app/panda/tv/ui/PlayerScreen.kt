@@ -258,15 +258,15 @@ class PlayerScreen(
         setBackgroundColor(0xE00E0D0B.toInt())
     }
 
-    // bypass 用替身 MediaItem（id=quark:<fid>），让 OSD/历史/续播原样工作；不进内容库。
+    // bypass 用替身 MediaItem（id=合法 db-<数字>，来自 fid hash），让 OSD/历史/续播原样工作；不进内容库。
     private val surrogateItem: MediaItem? = if (bypass) MediaItem(
-        id = bypassPlayback?.sourceKey ?: "quark:unknown",
+        id = bypassPlayback?.sourceKey ?: "db-0",
         title = bypassTitle,
         type = MediaType.MOVIE,
         genres = emptyList(),
     ) else null
     private val effectiveItem: MediaItem? = initialItem ?: surrogateItem
-    private val itemId = effectiveItem?.id ?: "quark:unknown"
+    private val itemId = effectiveItem?.id ?: "db-0"
     private var mediaItem: MediaItem? = effectiveItem
     private var episode = initialEpisode
     private var playbackData: Playback? = null
@@ -349,7 +349,7 @@ class PlayerScreen(
     private fun startBypass() {
         val pb = bypassPlayback ?: return
         val item = mediaItem ?: return
-        playbackData = pb
+        playbackData = pb.copy(qualities = bypassCandidates.mapNotNull { it.quality }.distinct().ifEmpty { null })
         actualQuality = pb.quality
         saveHistory()
         val generation = ++loadGeneration
@@ -360,7 +360,7 @@ class PlayerScreen(
         showBuffering(true)
         updateHeader(item)
         syncButtons()
-        startExoPlayer(item, pb, episode, null, generation)
+        startExoPlayer(item, playbackData!!, episode, null, generation)
     }
 
     override fun onHidden() {
@@ -1601,6 +1601,22 @@ class PlayerScreen(
         quality = next
         PlaybackPreferences.quality = quality
         exoPlayer?.let { if (it.currentPosition > 0L) resumeAtSec = it.currentPosition / 1000.0 }
+        if (bypass) {
+            // 网盘清晰度是多条独立直链，从候选里按 quality 选，保留播放位置后重播。
+            val target = bypassCandidates.firstOrNull { it.quality == next }
+                ?: bypassCandidates.minByOrNull { kotlin.math.abs((it.quality?.rank ?: 0) - next.rank) }
+                ?: return
+            val item = mediaItem ?: return
+            playbackData = target.copy(qualities = bypassCandidates.mapNotNull { it.quality })
+            actualQuality = target.quality
+            sourceStarted = false
+            startedPlayback = false
+            showBuffering(true)
+            val generation = ++loadGeneration
+            startExoPlayer(item, playbackData!!, episode, resumeAtSec, generation)
+            showOsd(TvIcon.QUALITY, next.label)
+            return
+        }
         loadAndStart(retry = false, fromSource = playSources?.current)
     }
 
@@ -1656,6 +1672,7 @@ class PlayerScreen(
     }
 
     private fun loadDanmu(retry: Boolean = false) {
+        if (bypass) return
         val item = mediaItem ?: return
         if (sourceStarted && playingEpisode == episode) danmu.load(item, episode, retry)
     }

@@ -23,7 +23,7 @@ import kotlinx.coroutines.withContext
  * 「我的夸克」：浏览自己网盘里的文件并直接播放视频。
  *
  * 之前转存成功后提示去「线路 → 我的夸克」，但内置线路并没有浏览网盘的站点，
- * 这一页补上了闭环的最后一环：file/sort 列目录 → file/v2/play 取直链 → DirectPlayerScreen。
+ * 这一页补上了闭环的最后一环：file/sort 列目录 → file/v2/play 取直链 → 主播放器 bypass 模式。
  */
 class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
@@ -266,13 +266,15 @@ class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                     return@launch
                 }
             status("已获取 ${list.size} 个清晰度，开始播放")
-            val playbacks = list.map { it.toPlayback(f.fid) }
+            // 历史 id 必须匹配 db-\d{1,16}（UserStore.VALID_ID）；用 fid 的稳定 hash 生成。
+            val historyId = "db-" + (Math.abs(f.fid.hashCode().toLong()) % 1_000_000_000_000_000L)
+            val playbacks = list.map { it.toPlayback(historyId) }
             nav.openPlayer(playbacks.first(), f.name, playbacks)
         }
     }
 
-    /** 夸克直链 → 主播放器 Playback。sourceKey 承载 "quark:<fid>" 供 bypass 历史 key 使用。 */
-    private fun QuarkShareKit.QuarkPlay.toPlayback(fid: String): Playback {
+    /** 夸克直链 → 主播放器 Playback。sourceKey 承载合法历史 id（db-<数字>）。 */
+    private fun QuarkShareKit.QuarkPlay.toPlayback(historyId: String): Playback {
         val q: Quality = when (resolution.lowercase()) {
             "4k" -> Quality.Q4K
             "2k", "super" -> Quality.Q1080P
@@ -289,7 +291,7 @@ class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 "Cookie" to cookie,
             ),
             quality = q,
-            sourceKey = "quark:$fid",
+            sourceKey = historyId,
         )
     }
 }
