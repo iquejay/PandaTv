@@ -53,6 +53,9 @@ class TvBoxManager(
     private val viewedChannels = Channel<String>(Channel.CONFLATED)
     val cloudStore = CloudDriveStore(File(baseDir, "cloud-drives.json"))
     val cloudAuth = CloudDriveAuth()
+    // ---- 方案C：网盘搜片 + 转存（复用 cloudStore 里已登录的夸克 Cookie）----
+    val quarkShareKit = QuarkShareKit(cloudStore)
+    val shareSearch: ShareSearchSource = WpzSouSearch()
     private val pluginProcess = TvBoxPluginProcess(appContext.applicationContext) { lanServer.startProxy() }
     private val runtime = TvBoxSpiderRuntime(
         appContext = appContext,

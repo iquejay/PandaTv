@@ -397,6 +397,13 @@ class MainActivity : Activity(), Navigator {
         bar.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
 
         val launcherPad = if (largeText) 10 else 13
+        // 方案C一级入口：网盘搜片（白底主按钮，不藏在设置里）
+        val shareBtn = Theme.pillButton(this, "网盘搜片", icon = TvIcon.SEARCH, padH = launcherPad, padV = 7, sp = 14f, primary = true).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = Theme.dp(this@MainActivity, 8)
+            }
+            setOnClickListener { openShareSearch() }
+        }
         val searchBtn = Theme.pillButton(this, Copy.Search.LABEL, icon = TvIcon.SEARCH, padH = launcherPad, padV = 7, sp = 14f, quiet = true).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 rightMargin = Theme.dp(this@MainActivity, 8)
@@ -406,8 +413,10 @@ class MainActivity : Activity(), Navigator {
         val settingsBtn = Theme.pillButton(this, Copy.Nav.SETTINGS, icon = TvIcon.SETTINGS, padH = launcherPad, padV = 7, sp = 14f, quiet = true).apply {
             setOnClickListener { openSettings() }
         }
+        bar.addView(shareBtn)
         bar.addView(searchBtn)
         bar.addView(settingsBtn)
+        launchers["share"] = shareBtn
         launchers["search"] = searchBtn
         launchers["settings"] = settingsBtn
         wrap.addView(bar)
@@ -564,6 +573,23 @@ class MainActivity : Activity(), Navigator {
         if (app.userStore.recovery().needed) { openRecovery(); return }
         if (stack.lastOrNull() is CloudDriveScreen) return
         pushScreen(CloudDriveScreen(this, this))
+    }
+
+    override fun openShareSearch() {
+        if (app.userStore.recovery().needed) { openRecovery(); return }
+        if (stack.lastOrNull() is ShareSearchScreen) return
+        pushScreen(ShareSearchScreen(this, this))
+    }
+
+    override fun openMyQuark() {
+        if (app.userStore.recovery().needed) { openRecovery(); return }
+        if (stack.lastOrNull() is MyQuarkScreen) return
+        pushScreen(MyQuarkScreen(this, this))
+    }
+
+    override fun openDirectPlay(candidates: List<app.panda.tv.tvbox.QuarkShareKit.QuarkPlay>) {
+        if (candidates.isEmpty()) return
+        pushScreen(DirectPlayerScreen(this, this, candidates))
     }
 
     override fun openDetail(id: String) {
