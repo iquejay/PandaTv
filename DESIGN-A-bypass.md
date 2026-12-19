@@ -1,7 +1,13 @@
 # 设计 A · PlayerScreen bypass 模式（网盘播放入主播放器）
 
 > 目标：让夸克网盘播放复用官方 `PlayerScreen` 的 OSD/焦点/倍速/续播/片头片尾/清晰度/缓冲重试，
-> 删除独立的 `DirectPlayerScreen`。状态：设计中，未实施。
+> 删除独立的 `DirectPlayerScreen`。状态：**已实施并在小米电视实测通过（2026-12-20）**。
+>
+> 实施修正（相对本文档初稿）：
+> - §6 的 `quark:<fid>` 历史 id 会触发 `UserStore.VALID_ID = ^db-\d{1,16}$` 校验失败，导致「保存失败」toast。
+>   实际改为 `db-<fid.hashCode 绝对值 % 1e15>`，复用主历史成功，续播实测从 00:14 恢复。
+> - 接口最终形态：`openPlayer(playback, title, candidates)`，title 与 candidates 一并传入。
+> - 三步（出画面/清晰度/续播）分 commit 实施：`1d1c514`、`2df97da`。
 
 ## 1. 核心结论（基于源码实测）
 
