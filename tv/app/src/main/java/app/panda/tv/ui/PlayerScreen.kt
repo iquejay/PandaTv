@@ -36,6 +36,7 @@ import androidx.recyclerview.widget.RecyclerView
 import app.panda.tv.model.Constants
 import app.panda.tv.model.Copy
 import app.panda.tv.model.MediaItem
+import app.panda.tv.model.MediaType
 import app.panda.tv.model.PlaySources
 import app.panda.tv.model.Playback
 import app.panda.tv.model.Quality
@@ -70,10 +71,18 @@ internal fun playbackFailureKind(firstFrameRendered: Boolean): FailureKind =
 class PlayerScreen(
     ctx: Context,
     nav: Navigator,
-    initialItem: MediaItem,
-    initialEpisode: Int,
+    initialItem: MediaItem? = null,
+    initialEpisode: Int = 1,
     restored: android.os.Bundle? = null,
+    playback: Playback? = null,
+    bypassTitle: String = "",
+    bypassCandidates: List<Playback> = emptyList(),
 ) : Screen(ctx, nav) {
+    // bypass 模式：网盘直链走主播放器外壳，跳过内容库取链/剧集/线路/历史写入。
+    private val bypass = playback != null
+    private val bypassPlayback: Playback? = playback
+    private val bypassCandidates: List<Playback> = bypassCandidates
+    private val bypassTitle: String = bypassTitle
     override fun saveRoute() = super.saveRoute().apply {
         putString("page", "player")
         putString("id", itemId)
@@ -249,13 +258,21 @@ class PlayerScreen(
         setBackgroundColor(0xE00E0D0B.toInt())
     }
 
-    private val itemId = initialItem.id
-    private var mediaItem: MediaItem? = initialItem
+    // bypass 用替身 MediaItem（id=quark:<fid>），让 OSD/历史/续播原样工作；不进内容库。
+    private val surrogateItem: MediaItem? = if (bypass) MediaItem(
+        id = bypassPlayback?.sourceKey ?: "quark:unknown",
+        title = bypassTitle,
+        type = MediaType.MOVIE,
+        genres = emptyList(),
+    ) else null
+    private val effectiveItem: MediaItem? = initialItem ?: surrogateItem
+    private val itemId = effectiveItem?.id ?: "quark:unknown"
+    private var mediaItem: MediaItem? = effectiveItem
     private var episode = initialEpisode
     private var playbackData: Playback? = null
     private var playSources: PlaySources? = null
     private var exoPlayer: ExoPlayer? = null
-    private val picture = PictureControl(root, surfaceView, "vod:${initialItem.id}")
+    private val picture = PictureControl(root, surfaceView, "vod:$itemId")
     private val danmuBtn = Theme.pillButton(ctx, "弹幕", icon = TvIcon.DANMU, padH = 12, padV = 8, quiet = true)
     private val danmu = DanmuView(
         ctx,
@@ -325,7 +342,25 @@ class PlayerScreen(
         danmu.prepare()
         buildLayout()
         buildPlayer()
-        loadAndStart(retry = false, fromSource = null)
+        if (bypass) startBypass() else loadAndStart(retry = false, fromSource = null)
+    }
+
+    /** bypass 启动：直接用传入的 Playback，跳过内容库取链/剧集/线路/片头探测。 */
+    private fun startBypass() {
+        val pb = bypassPlayback ?: return
+        val item = mediaItem ?: return
+        playbackData = pb
+        actualQuality = pb.quality
+        saveHistory()
+        val generation = ++loadGeneration
+        startedPlayback = false
+        playingEpisode = episode
+        sourceStarted = false
+        activeMediaId = null
+        showBuffering(true)
+        updateHeader(item)
+        syncButtons()
+        startExoPlayer(item, pb, episode, null, generation)
     }
 
     override fun onHidden() {
@@ -883,6 +918,7 @@ class PlayerScreen(
         retainCurrent: Boolean = false,
         rejectedCandidates: Set<String> = emptySet(),
     ) {
+        if (bypass) { startBypass(); return }
         preparedNext = null
         seekCommitJob?.cancel()
         userSeeking = false
@@ -1568,7 +1604,7 @@ class PlayerScreen(
         loadAndStart(retry = false, fromSource = playSources?.current)
     }
 
-    private fun nextEpisode(): Int? = mediaItem?.let { Rules.nextEpisode(it, episode) }
+    private fun nextEpisode(): Int? = if (bypass) null else mediaItem?.let { Rules.nextEpisode(it, episode) }
 
     private fun hasNextEpisode(): Boolean = nextEpisode() != null
 
@@ -1614,6 +1650,7 @@ class PlayerScreen(
     }
 
     private fun syncDanmu() {
+        if (bypass) { danmuBtn.visibility = View.GONE; return }
         Theme.setPillSelected(danmuBtn, danmu.mode != DanmuMode.OFF)
         if (panelMode == Panel.DANMU) panelCaption.text = danmu.status
     }

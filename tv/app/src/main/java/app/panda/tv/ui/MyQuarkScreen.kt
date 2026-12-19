@@ -8,6 +8,8 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import app.panda.tv.model.Playback
+import app.panda.tv.model.Quality
 import app.panda.tv.tvbox.QuarkShareKit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -264,7 +266,30 @@ class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                     return@launch
                 }
             status("已获取 ${list.size} 个清晰度，开始播放")
-            nav.openDirectPlay(list)
+            val playbacks = list.map { it.toPlayback(f.fid) }
+            nav.openPlayer(playbacks.first(), f.name, playbacks)
         }
+    }
+
+    /** 夸克直链 → 主播放器 Playback。sourceKey 承载 "quark:<fid>" 供 bypass 历史 key 使用。 */
+    private fun QuarkShareKit.QuarkPlay.toPlayback(fid: String): Playback {
+        val q: Quality = when (resolution.lowercase()) {
+            "4k" -> Quality.Q4K
+            "2k", "super" -> Quality.Q1080P
+            "high" -> Quality.Q720P
+            else -> Quality.Q480P
+        }
+        return Playback(
+            url = url,
+            format = if (format.contains("m3u8", true) || url.contains(".m3u8", true)) "hls" else "mp4",
+            headers = mapOf(
+                "user-agent" to userAgent,
+                "Referer" to referer,
+                "Origin" to "https://pan.quark.cn",
+                "Cookie" to cookie,
+            ),
+            quality = q,
+            sourceKey = "quark:$fid",
+        )
     }
 }

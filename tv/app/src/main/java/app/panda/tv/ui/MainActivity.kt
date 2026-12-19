@@ -15,6 +15,7 @@ import android.widget.TextView
 import app.panda.tv.PandaTvApp
 import app.panda.tv.model.Copy
 import app.panda.tv.model.MediaType
+import app.panda.tv.model.Playback
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
 import app.panda.tv.model.TvFontSize
@@ -587,9 +588,9 @@ class MainActivity : Activity(), Navigator {
         pushScreen(MyQuarkScreen(this, this))
     }
 
-    override fun openDirectPlay(candidates: List<app.panda.tv.tvbox.QuarkShareKit.QuarkPlay>) {
-        if (candidates.isEmpty()) return
-        pushScreen(DirectPlayerScreen(this, this, candidates))
+    override fun openPlayer(playback: Playback, title: String, candidates: List<Playback>) {
+        if (title.isEmpty()) return
+        pushScreen(PlayerScreen(this, this, playback = playback, bypassTitle = title, bypassCandidates = candidates))
     }
 
     override fun openDetail(id: String) {
