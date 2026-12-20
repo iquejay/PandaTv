@@ -8,8 +8,8 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import app.panda.tv.model.Playback
-import app.panda.tv.model.Quality
+import app.panda.tv.tvbox.QuarkPlaybackMapper
+import app.panda.tv.tvbox.QuarkPlaybackMapper.toPlayback
 import app.panda.tv.tvbox.QuarkShareKit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -266,32 +266,9 @@ class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                     return@launch
                 }
             status("已获取 ${list.size} 个清晰度，开始播放")
-            // 历史 id 必须匹配 db-\d{1,16}（UserStore.VALID_ID）；用 fid 的稳定 hash 生成。
-            val historyId = "db-" + (Math.abs(f.fid.hashCode().toLong()) % 1_000_000_000_000_000L)
+            val historyId = QuarkPlaybackMapper.historyId(f.fid)
             val playbacks = list.map { it.toPlayback(historyId) }
             nav.openPlayer(playbacks.first(), f.name, playbacks)
         }
-    }
-
-    /** 夸克直链 → 主播放器 Playback。sourceKey 承载合法历史 id（db-<数字>）。 */
-    private fun QuarkShareKit.QuarkPlay.toPlayback(historyId: String): Playback {
-        val q: Quality = when (resolution.lowercase()) {
-            "4k" -> Quality.Q4K
-            "2k", "super" -> Quality.Q1080P
-            "high" -> Quality.Q720P
-            else -> Quality.Q480P
-        }
-        return Playback(
-            url = url,
-            format = if (format.contains("m3u8", true) || url.contains(".m3u8", true)) "hls" else "mp4",
-            headers = mapOf(
-                "user-agent" to userAgent,
-                "Referer" to referer,
-                "Origin" to "https://pan.quark.cn",
-                "Cookie" to cookie,
-            ),
-            quality = q,
-            sourceKey = historyId,
-        )
     }
 }
