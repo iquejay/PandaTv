@@ -19,10 +19,10 @@ object QuarkEpisodeParser {
     const val MAX_EPISODES = 100
 
     /** number 为聚合后重排的连续序号（1..N），label 为按原文件名提炼的短标签（如"第1-2集"/"第9期下"）。 */
-    data class Entry(val number: Int, val label: String, val file: QuarkShareKit.QuarkFile)
+    data class Entry(val number: Int, val label: String, val main: Boolean, val file: QuarkShareKit.QuarkFile)
     data class EpisodeGroup(val title: String, val episodes: List<Entry>)
 
-    /** 一集的候选直链（已按清晰度排序）。 */
+    /** 一集的候选直链（已按清晰度排序）。main=true 为正片（第N期上/下等），false 为衍生（先导片/加更/彩蛋/花絮等）。 */
     data class EpisodePlaybacks(
         val number: Int,
         val label: String,
@@ -30,9 +30,10 @@ object QuarkEpisodeParser {
         val title: String,
         val historyId: String,
         val playbacks: List<Playback>,
+        val main: Boolean = true,
     )
 
-    private data class Parsed(val number: Int, val order: Int, val label: String, val markerStart: Int)
+    private data class Parsed(val number: Int, val order: Int, val label: String, val markerStart: Int, val main: Boolean)
 
     // S01E01 / S01E01E02 / S01E01-E02
     private val rxSxxExx = Regex("S\\d{1,2}\\s*E(\\d{1,3})(?:\\s*[-~]?\\s*E?(\\d{1,3}))?", RegexOption.IGNORE_CASE)
@@ -69,21 +70,23 @@ object QuarkEpisodeParser {
             val a = m.groupValues[1].toInt()
             val b = m.groupValues[2].toIntOrNull()
             val label = if (b != null && b > a) "第${a}-${b}集" else "第${a}集"
-            return Parsed(a, 0, label, m.range.first)
+            return Parsed(a, 0, label, m.range.first, main = true)
         }
         rxChineseRange.find(name)?.let { m ->
             val a = m.groupValues[1].toInt()
             val b = m.groupValues[2].toInt()
             val u = m.groupValues[3]
             val label = if (b > a) "第${a}-${b}$u" else "第${a}$u"
-            return Parsed(a, 0, label, m.range.first)
+            return Parsed(a, 0, label, m.range.first, main = true)
         }
         rxChinese.find(name)?.let { m ->
             val n = m.groupValues[1].toInt()
             val unit = m.groupValues[2]
             val tail = name.substring(m.range.last + 1)
             val q = rxQualifier.find(tail)?.groupValues?.get(1)?.trim().orEmpty()
-            return Parsed(n, qualifierOrder(q), "第${n}${unit}${q}", m.range.first)
+            // 带「上/中/下」或无限定语的是正片；加更/彩蛋/花絮/纯享等算衍生。
+            val isMain = q.isEmpty() || q == "上" || q == "中" || q == "下"
+            return Parsed(n, qualifierOrder(q), "第${n}${unit}${q}", m.range.first, main = isMain)
         }
         rxSpecial.find(name)?.let { m ->
             val rest = name.substring(m.range.last + 1).trimStart()
@@ -92,22 +95,22 @@ object QuarkEpisodeParser {
                 rest.startsWith("下") -> "下"
                 else -> ""
             }
-            return Parsed(0, if (q == "下") 1 else 0, m.groupValues[1] + q, m.range.first)
+            return Parsed(0, if (q == "下") 1 else 0, m.groupValues[1] + q, m.range.first, main = false)
         }
         rxEp.find(name)?.let { m ->
             val n = m.groupValues[1].toIntOrNull()
-            if (n != null && n in 1..999) return Parsed(n, 0, "第${n}集", m.range.first)
+            if (n != null && n in 1..999) return Parsed(n, 0, "第${n}集", m.range.first, main = true)
         }
         if (base.matches(Regex("\\d{1,3}"))) {
             val n = base.toIntOrNull()
-            if (n != null && n >= 1) return Parsed(n, 0, "第${n}集", 0)
+            if (n != null && n >= 1) return Parsed(n, 0, "第${n}集", 0, main = true)
         }
         rxBracketNum.findAll(base).firstOrNull { m ->
             val n = m.groupValues[1].toIntOrNull()
             n != null && n in 1..999 && n !in 1900..2099
         }?.let { m ->
             val n = m.groupValues[1].toInt()
-            return Parsed(n, 0, "第${n}集", m.range.first)
+            return Parsed(n, 0, "第${n}集", m.range.first, main = true)
         }
         return null
     }
@@ -137,7 +140,7 @@ object QuarkEpisodeParser {
         val picked = dedup.values.take(MAX_EPISODES)
         if (picked.size < 2) return null
 
-        val entries = picked.mapIndexed { i, (p, f) -> Entry(number = i + 1, label = p.label, file = f) }
+        val entries = picked.mapIndexed { i, (p, f) -> Entry(number = i + 1, label = p.label, main = p.main, file = f) }
         val title = deriveTitle(picked.map { it.first.markerStart to it.second.name }, fallbackTitle)
         return EpisodeGroup(title, entries)
     }

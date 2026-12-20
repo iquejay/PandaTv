@@ -328,6 +328,7 @@ class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                             title = entry.file.name,
                             historyId = historyId,
                             playbacks = playbacksOf(list, historyId),
+                            main = entry.main,
                         )
                     }
                 }.awaitAll()

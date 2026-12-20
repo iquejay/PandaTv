@@ -209,6 +209,31 @@ class PlayerScreen(
     private val sideTitleTv = Theme.label(ctx, sp = 21f, color = Theme.PAPER_50, bold = true)
     private val panelCaption = Theme.label(ctx, sp = 13f, color = Theme.PAPER_70)
     private var panelColumns = 1
+    // 网盘综艺同时有正片和先导/加更/彩蛋时，选集面板顶部出现「正片 | 加更·先导」两个 Tab。
+    private val bypassMainCount = bypassEpisodes.count { it.main }
+    private val bypassExtraCount = bypassEpisodes.size - bypassMainCount
+    private val episodeHasTabs = bypassEpisodes.size > 1 && bypassMainCount > 0 && bypassExtraCount > 0
+    private var episodeTabExtra = false
+    private val episodeTabMainView = Theme.optionLabel(ctx, 13f, Theme.FILL).apply {
+        text = "正片 $bypassMainCount"
+        setPadding(0, Theme.dp(ctx, 9), 0, Theme.dp(ctx, 9))
+        setOnClickListener { switchEpisodeTab(false) }
+        setOnKeyListener { _, keyCode, event -> onEpisodeTabKey(keyCode, event, false) }
+    }
+    private val episodeTabExtraView = Theme.optionLabel(ctx, 13f, Theme.FILL).apply {
+        text = "加更·先导 $bypassExtraCount"
+        setPadding(0, Theme.dp(ctx, 9), 0, Theme.dp(ctx, 9))
+        setOnClickListener { switchEpisodeTab(true) }
+        setOnKeyListener { _, keyCode, event -> onEpisodeTabKey(keyCode, event, true) }
+    }
+    private val episodeTabsRow = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        visibility = View.GONE
+        addView(episodeTabMainView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rightMargin = Theme.dp(ctx, 8)
+        })
+        addView(episodeTabExtraView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    }
     private val sideGrid = Theme.verticalGrid(ctx, sidePanel).apply {
         setNumColumns(1)
         setHorizontalSpacing(Theme.dp(ctx, 7))
@@ -235,7 +260,13 @@ class PlayerScreen(
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> index % panelColumns == 0
                 KeyEvent.KEYCODE_DPAD_RIGHT -> index == last || index % panelColumns == panelColumns - 1
-                KeyEvent.KEYCODE_DPAD_UP -> index < panelColumns
+                KeyEvent.KEYCODE_DPAD_UP -> when {
+                    panelMode == Panel.EPISODES && episodeHasTabs && index < panelColumns -> {
+                        (if (episodeTabExtra) episodeTabExtraView else episodeTabMainView).requestFocus()
+                        true
+                    }
+                    else -> index < panelColumns
+                }
                 KeyEvent.KEYCODE_DPAD_DOWN -> when {
                     index / panelColumns == last / panelColumns -> true
                     index + panelColumns > last -> { setSelectedPositionSmooth(last); true }
@@ -780,6 +811,9 @@ class PlayerScreen(
         sidePanel.addView(panelCaption, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = Theme.dp(ctx, 4)
             bottomMargin = Theme.dp(ctx, 13)
+        })
+        sidePanel.addView(episodeTabsRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = Theme.dp(ctx, 11)
         })
         sidePanel.addView(Theme.hairline(ctx), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
         val sideListClip = FrameLayout(ctx).apply {
@@ -1695,7 +1729,11 @@ class PlayerScreen(
     }
 
     private fun nextEpisode(): Int? = when {
-        bypass && bypassEpisodes.size > 1 -> bypassEpisodes.map { it.number }.firstOrNull { it > episode }
+        // 有「正片 / 加更·先导」分组时，下一集只在同一组内走：正片不跳加更，加更不跳回正片。
+        bypass && bypassEpisodes.size > 1 -> {
+            val curMain = bypassEpisodes.firstOrNull { it.number == episode }?.main
+            bypassEpisodes.filter { it.main == curMain }.map { it.number }.firstOrNull { it > episode }
+        }
         bypass -> null
         else -> mediaItem?.let { Rules.nextEpisode(it, episode) }
     }
@@ -1858,7 +1896,7 @@ class PlayerScreen(
         }
     }
 
-    private fun openPanel(mode: Panel, anchor: View) {
+    private fun openPanel(mode: Panel, anchor: View, keepTabFocus: Boolean = false) {
         val title: String
         var count: Int
         val selected: Int
@@ -1894,7 +1932,16 @@ class PlayerScreen(
             }
             Panel.EPISODES -> {
                 val item = mediaItem ?: return
-                val numbers = Rules.playableEpisodes(item)
+                val bypassList = if (bypass && bypassEpisodes.size > 1) bypassEpisodes else emptyList()
+                if (bypassList.isNotEmpty() && !keepTabFocus) {
+                    // 打开面板时落在当前集所在 Tab：正在看先导/加更就落「加更·先导」，否则落「正片」。
+                    episodeTabExtra = bypassList.firstOrNull { it.number == episode }?.main == false
+                }
+                val numbers = when {
+                    bypassList.isEmpty() -> Rules.playableEpisodes(item)
+                    episodeHasTabs -> bypassList.filter { it.main != episodeTabExtra }.map { it.number }
+                    else -> bypassList.map { it.number }
+                }
                 count = numbers.size
                 selected = numbers.indexOf(episode)
                 title = Copy.Player.EPISODES
@@ -1953,8 +2000,17 @@ class PlayerScreen(
         if (mode == Panel.DANMU) danmu.showControls(false)
         panelScrim.visibility = View.VISIBLE
         sideTitleTv.text = title
+        episodeTabsRow.visibility = if (mode == Panel.EPISODES && episodeHasTabs) View.VISIBLE else View.GONE
+        if (mode == Panel.EPISODES && episodeHasTabs) {
+            episodeTabMainView.isSelected = !episodeTabExtra
+            episodeTabExtraView.isSelected = episodeTabExtra
+        }
         panelCaption.text = when (mode) {
-            Panel.EPISODES -> "${mediaItem?.title.orEmpty()}  ·  共 $count ${mediaItem?.unit ?: "集"}"
+            Panel.EPISODES -> if (episodeHasTabs && bypass && bypassEpisodes.size > 1) {
+                "${mediaItem?.title.orEmpty()}  ·  ${if (episodeTabExtra) "加更/先导 $count 条" else "正片 $count 期"}"
+            } else {
+                "${mediaItem?.title.orEmpty()}  ·  共 $count ${mediaItem?.unit ?: "集"}"
+            }
             Panel.DANMU -> danmu.status
             else -> titleTv.text
         }
@@ -1995,9 +2051,40 @@ class PlayerScreen(
         if (motion) sidePanel.animate().alpha(1f).translationX(0f).setDuration(135L).setInterpolator(Theme.decelerate).start()
         refreshTimelineUi()
         sideGrid.selectedPosition = selected.coerceAtLeast(0)
-        sideGrid.requestFocus()
-        sideGrid.post {
-            if (!destroyed && panelMode == mode && !sideGrid.hasFocus()) sideGrid.requestFocus()
+        if (keepTabFocus && mode == Panel.EPISODES && episodeHasTabs) {
+            (if (episodeTabExtra) episodeTabExtraView else episodeTabMainView).requestFocus()
+        } else {
+            sideGrid.requestFocus()
+            sideGrid.post {
+                if (!destroyed && panelMode == mode && !sideGrid.hasFocus()) sideGrid.requestFocus()
+            }
+        }
+    }
+
+    /** 切换选集面板的「正片 / 加更·先导」Tab：重建列表并保持焦点在 Tab 上（按 ↓ 进列表）。 */
+    private fun switchEpisodeTab(extra: Boolean) {
+        if (panelMode != Panel.EPISODES || !episodeHasTabs || episodeTabExtra == extra) return
+        episodeTabExtra = extra
+        openPanel(Panel.EPISODES, lastPanelAnchor ?: episodesBtn, keepTabFocus = true)
+    }
+
+    /** Tab 行按键：←→ 切 Tab，↓ 进选集列表。 */
+    private fun onEpisodeTabKey(keyCode: Int, event: KeyEvent, extra: Boolean): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN || panelMode != Panel.EPISODES) return false
+        return when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                if (extra) switchEpisodeTab(false)
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (!extra) switchEpisodeTab(true)
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                sideGrid.requestFocus()
+                true
+            }
+            else -> false
         }
     }
 
