@@ -45,6 +45,7 @@ import app.panda.tv.model.StateAction
 import app.panda.tv.playback.PandaMediaDataSource
 import app.panda.tv.playback.PublicMediaScope
 import app.panda.tv.playback.ChapterHistory
+import app.panda.tv.tvbox.QuarkPlaybackMapper.toPlayback
 import app.panda.tv.playback.ChapterMarks
 import app.panda.tv.playback.BufferRules
 import app.panda.tv.playback.BufferSample
@@ -62,6 +63,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
 
 internal fun playbackFailureKind(firstFrameRendered: Boolean): FailureKind =
@@ -78,6 +80,7 @@ class PlayerScreen(
     bypassTitle: String = "",
     bypassCandidates: List<Playback> = emptyList(),
     bypassEpisodes: List<app.panda.tv.tvbox.QuarkEpisodeParser.EpisodePlaybacks> = emptyList(),
+    bypassStartEpisode: Int = 1,
 ) : Screen(ctx, nav) {
     // bypass 模式：网盘直链走主播放器外壳，跳过内容库取链/剧集/线路/历史写入。
     private val bypass = playback != null
@@ -261,6 +264,10 @@ class PlayerScreen(
         setBackgroundColor(0xE00E0D0B.toInt())
     }
 
+    // 综艺用「期」、剧集用「集」：按取到的标签多数决定。
+    private val bypassUnit: String =
+        if (bypassEpisodes.count { it.label.contains("期") } * 2 > bypassEpisodes.size) "期" else "集"
+
     // bypass 用替身 MediaItem（id=合法 db-<数字>，来自 fid hash），让 OSD/历史/续播原样工作；不进内容库。
     // 多集时填剧集字段，让选集面板/下一集/标题自动工作；不填 episodeKeys（避开 hex 校验）。
     private val surrogateItem: MediaItem? = if (bypass) MediaItem(
@@ -269,15 +276,21 @@ class PlayerScreen(
         type = MediaType.MOVIE,
         genres = emptyList(),
         episodes = if (bypassEpisodes.size > 1) bypassEpisodes.size else null,
-        unit = if (bypassEpisodes.size > 1) "集" else null,
+        unit = if (bypassEpisodes.size > 1) bypassUnit else null,
         episodeNumbers = if (bypassEpisodes.size > 1) bypassEpisodes.map { it.number } else null,
-        episodeTitles = if (bypassEpisodes.size > 1) bypassEpisodes.map { it.title } else null,
+        episodeTitles = if (bypassEpisodes.size > 1) bypassEpisodes.map { it.label } else null,
     ) else null
+
+    /** 当前集/下一集的短标签（bypass 多集用文件提炼的标签，如"第1-2集"、"第9期下"）。 */
+    private fun bypassLabelOf(ep: Int): String? =
+        if (bypassEpisodes.size > 1) bypassEpisodes.firstOrNull { it.number == ep }?.label else null
     private val effectiveItem: MediaItem? = initialItem ?: surrogateItem
     private val itemId = effectiveItem?.id ?: "db-0"
     private var mediaItem: MediaItem? = effectiveItem
-    // 多集网盘剧集用真实集号（可能不是从 1 开始），否则用传入的初始集。
-    private var episode = if (bypassEpisodes.isNotEmpty()) bypassEpisodes.first().number else initialEpisode
+    // 网盘剧集：从点击的那一集开始（不是总是第一集）；单视频用传入的初始集。
+    private var episode = if (bypassEpisodes.isNotEmpty())
+        (bypassEpisodes.firstOrNull { it.number == bypassStartEpisode }?.number ?: bypassEpisodes.first().number)
+    else initialEpisode
     private var playbackData: Playback? = null
     private var playSources: PlaySources? = null
     private var exoPlayer: ExoPlayer? = null
@@ -364,18 +377,44 @@ class PlayerScreen(
         } else bypassCandidates
 
     /**
-     * 按集号启动 bypass。多集时从内存数组取该集候选（零网络），并更新替身 id 为该集 historyId，
+     * 按集号启动 bypass。多集时从内存数组取该集候选，并更新替身 id 为该集 historyId，
      * 让续播/历史按集命中；单视频时行为与原来完全一致。
      */
     private fun startBypassAt(ep: Int) {
-        val pool = bypassPoolAt(ep)
+        bypassPlay(ep, bypassPoolAt(ep))
+    }
+
+    /**
+     * 切到指定集：预取的直链可能已过期（夸克直链/鉴权 Cookie 时效短），
+     * 先异步刷新该集直链（约 1 秒），失败再用预取结果兜底。
+     */
+    private fun switchBypassAt(ep: Int) {
+        val entry = bypassEpisodes.firstOrNull { it.number == ep } ?: return
+        episode = ep
+        surrogateItem?.copy(id = entry.historyId)?.let { mediaItem = it }
+        mediaItem?.let { updateHeader(it) }
+        showBuffering(true)
+        val generation = ++loadGeneration
+        scope.launch {
+            val fresh = withContext(Dispatchers.IO) {
+                runCatching {
+                    nav.app.tvBox.quarkShareKit.resolvePlay(entry.fid, entry.title).getOrThrow()
+                }.getOrNull()?.map { it.toPlayback(entry.historyId) }
+            }
+            if (destroyed || generation != loadGeneration) return@launch
+            bypassPlay(ep, fresh?.takeIf { it.isNotEmpty() } ?: entry.playbacks)
+        }
+    }
+
+    /** 用给定候选池实际起播（startBypassAt / switchBypassAt 共用）。 */
+    private fun bypassPlay(ep: Int, pool: List<Playback>) {
         val pb: Playback
         if (bypassEpisodes.size > 1) {
             if (pool.isEmpty()) return
-            // 切集时保持当前清晰度；首次启动时 actualQuality 为 null，用初始集的清晰度
-            val desired = actualQuality ?: bypassPlayback?.quality
-            val target = desired?.let { q -> pool.firstOrNull { it.quality == q } } ?: pool.first()
-            pb = target
+            // 网盘候选已按清晰度从高到低排序：切集优先用最高档直链。
+            // （不要把上一集按"实际画面尺寸"回填的 actualQuality 当作选流依据——
+            //  夸克各档 resolution 标签与实际像素不一致，按它反选会落到低档流。）
+            pb = pool.first()
             // 切集后替身 id 换成该集 historyId，续播按集命中
             val entry = bypassEpisodes.first { it.number == ep }
             mediaItem = surrogateItem?.copy(id = entry.historyId)
@@ -1462,7 +1501,8 @@ class PlayerScreen(
                         val wasGone = upNextBox.visibility != View.VISIBLE
                         upNextBox.visibility = View.VISIBLE
                         upNextLabelTv.text = Copy.fmt(Copy.Player.UP_NEXT, "n" to up)
-                        upNextTitleTv.text = if (following == null) "" else mediaItem?.let { Rules.episodeHeading(it, following) }.orEmpty()
+                        upNextTitleTv.text = if (following == null) "" else
+                            (bypassLabelOf(following) ?: mediaItem?.let { Rules.episodeHeading(it, following) }).orEmpty()
                         if (wasGone && !overlayVisible) {
                             upNextPlayBtn.post { if (!destroyed && !overlayVisible && panelMode == null && upNextPlayBtn.isShown) upNextPlayBtn.requestFocus() }
                         }
@@ -1476,7 +1516,7 @@ class PlayerScreen(
 
     private fun updateHeader(item: MediaItem) {
         titleTv.text = item.title
-        val heading = Rules.episodeHeading(item, episode)
+        val heading = bypassLabelOf(episode) ?: Rules.episodeHeading(item, episode)
         epTv.visibility = if (heading != null) View.VISIBLE else View.GONE
         epTv.text = heading ?: ""
         nextBtn.visibility = if (hasNextEpisode()) View.VISIBLE else View.GONE
@@ -1688,7 +1728,7 @@ class PlayerScreen(
         bufferScene = "playing"
         closePanel()
         if (bypass && bypassEpisodes.size > 1) {
-            startBypassAt(targetEpisode)   // 纯内存切集，零网络
+            switchBypassAt(targetEpisode)   // 刷新该集直链后切换（不走内容库）
         } else {
             loadAndStart(retry = false, fromSource = null)
         }
@@ -1863,8 +1903,11 @@ class PlayerScreen(
                 }
                 label = { index ->
                     val ep = numbers[index]
-                    val name = Rules.episodeLabel(item, ep)
-                    item.episodeTitles?.getOrNull(ep - 1)?.takeIf { it.isNotBlank() }?.let { "$name · $it" } ?: name
+                    val short = bypassLabelOf(ep)
+                    if (short != null) short else {
+                        val name = Rules.episodeLabel(item, ep)
+                        item.episodeTitles?.getOrNull(ep - 1)?.takeIf { it.isNotBlank() }?.let { "$name · $it" } ?: name
+                    }
                 }
                 pick = { if (it != selected) selectEpisode(numbers[it]) }
             }

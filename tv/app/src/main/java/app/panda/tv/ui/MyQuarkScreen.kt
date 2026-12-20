@@ -8,6 +8,8 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import app.panda.tv.model.Playback
+import app.panda.tv.model.Quality
 import app.panda.tv.tvbox.QuarkPlaybackMapper
 import app.panda.tv.tvbox.QuarkPlaybackMapper.toPlayback
 import app.panda.tv.tvbox.QuarkEpisodeParser
@@ -269,6 +271,22 @@ class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         return card
     }
 
+    /** 剧名兜底：向上找目录栈里第一个有意义的目录名（跳过 Season 1 / 特辑 之类）。 */
+    private fun fallbackSeriesTitle(): String {
+        val generic = Regex("(?i)^(season\\s*\\d+|s\\d+|special|特辑|正片|全集|高清|原画|\\d+|我的夸克)$")
+        return stack.asReversed().firstOrNull { !generic.matches(it.second.trim()) }?.second?.trim().orEmpty()
+    }
+
+    /**
+     * 转成候选直链并过滤低档流：夸克 low/normal/high 档转码在部分文件上是坏的
+     * （能读数据但画面黑），有更高档可用时不把它们放进候选，避免用户选到黑屏。
+     */
+    private fun playbacksOf(list: List<QuarkShareKit.QuarkPlay>, historyId: String): List<Playback> {
+        val all = list.map { it.toPlayback(historyId) }
+        val better = all.filter { it.quality != Quality.Q480P }
+        return better.ifEmpty { all }
+    }
+
     private fun play(f: QuarkShareKit.QuarkFile) {
         loadJob?.cancel()
         loadJob = scope.launch {
@@ -277,7 +295,9 @@ class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
             // 1) 列当前目录，尝试聚合成剧集（≥2 集且命名规范）
             val group = withContext(Dispatchers.IO) {
-                kit.listFiles(stack.last().first).getOrNull()?.let { QuarkEpisodeParser.group(it) }
+                kit.listFiles(stack.last().first).getOrNull()?.let {
+                    QuarkEpisodeParser.group(it, fallbackSeriesTitle())
+                }
             }
             if (group == null || group.episodes.size < 2) {
                 // 单视频：走原路径，零回归
@@ -288,7 +308,7 @@ class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                         return@launch
                     }
                 status("已获取 ${list.size} 个清晰度，开始播放")
-                val playbacks = list.map { it.toPlayback(QuarkPlaybackMapper.historyId(f.fid)) }
+                val playbacks = playbacksOf(list, QuarkPlaybackMapper.historyId(f.fid))
                 nav.openPlayer(playbacks.first(), f.name, playbacks)
                 return@launch
             }
@@ -303,9 +323,11 @@ class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                         val historyId = QuarkPlaybackMapper.historyId(entry.file.fid)
                         QuarkEpisodeParser.EpisodePlaybacks(
                             number = entry.number,
+                            label = entry.label,
+                            fid = entry.file.fid,
                             title = entry.file.name,
                             historyId = historyId,
-                            playbacks = list.map { it.toPlayback(historyId) },
+                            playbacks = playbacksOf(list, historyId),
                         )
                     }
                 }.awaitAll()
@@ -316,9 +338,10 @@ class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 nav.toast("剧集取链失败")
                 return@launch
             }
-            val first = resolved.first()
-            status("已准备 ${resolved.size} 集，开始播放")
-            nav.openPlayer(first.playbacks.first(), group.title, first.playbacks, resolved)
+            val startIndex = resolved.indexOfFirst { it.historyId == QuarkPlaybackMapper.historyId(f.fid) }.coerceAtLeast(0)
+            val start = resolved[startIndex]
+            status("已准备 ${resolved.size} 集，开始播放 ${start.label}")
+            nav.openPlayer(start.playbacks.first(), group.title, start.playbacks, resolved, start.number)
         }
     }
 }

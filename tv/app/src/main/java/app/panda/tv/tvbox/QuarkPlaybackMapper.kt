@@ -20,10 +20,11 @@ object QuarkPlaybackMapper {
 
     /** 夸克直链 → 主播放器 Playback；sourceKey 承载合法历史 id。 */
     fun QuarkShareKit.QuarkPlay.toPlayback(historyId: String): Playback {
+        // 夸克的 resolution 标签与实际像素不完全一致（实测 super≈720p、high≈480p），按实测映射
         val q: Quality = when (resolution.lowercase()) {
             "4k" -> Quality.Q4K
-            "2k", "super" -> Quality.Q1080P
-            "high" -> Quality.Q720P
+            "2k" -> Quality.Q1080P
+            "super" -> Quality.Q720P
             else -> Quality.Q480P
         }
         return Playback(
