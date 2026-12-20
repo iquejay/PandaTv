@@ -77,12 +77,15 @@ class PlayerScreen(
     playback: Playback? = null,
     bypassTitle: String = "",
     bypassCandidates: List<Playback> = emptyList(),
+    bypassEpisodes: List<app.panda.tv.tvbox.QuarkEpisodeParser.EpisodePlaybacks> = emptyList(),
 ) : Screen(ctx, nav) {
     // bypass 模式：网盘直链走主播放器外壳，跳过内容库取链/剧集/线路/历史写入。
     private val bypass = playback != null
     private val bypassPlayback: Playback? = playback
     private val bypassCandidates: List<Playback> = bypassCandidates
     private val bypassTitle: String = bypassTitle
+    /** 网盘剧集（≥2 集时非空）。切集时从这里按集号取候选直链，纯内存切换。 */
+    private val bypassEpisodes: List<app.panda.tv.tvbox.QuarkEpisodeParser.EpisodePlaybacks> = bypassEpisodes
     override fun saveRoute() = super.saveRoute().apply {
         putString("page", "player")
         putString("id", itemId)
@@ -259,16 +262,22 @@ class PlayerScreen(
     }
 
     // bypass 用替身 MediaItem（id=合法 db-<数字>，来自 fid hash），让 OSD/历史/续播原样工作；不进内容库。
+    // 多集时填剧集字段，让选集面板/下一集/标题自动工作；不填 episodeKeys（避开 hex 校验）。
     private val surrogateItem: MediaItem? = if (bypass) MediaItem(
         id = bypassPlayback?.sourceKey ?: "db-0",
         title = bypassTitle,
         type = MediaType.MOVIE,
         genres = emptyList(),
+        episodes = if (bypassEpisodes.size > 1) bypassEpisodes.size else null,
+        unit = if (bypassEpisodes.size > 1) "集" else null,
+        episodeNumbers = if (bypassEpisodes.size > 1) bypassEpisodes.map { it.number } else null,
+        episodeTitles = if (bypassEpisodes.size > 1) bypassEpisodes.map { it.title } else null,
     ) else null
     private val effectiveItem: MediaItem? = initialItem ?: surrogateItem
     private val itemId = effectiveItem?.id ?: "db-0"
     private var mediaItem: MediaItem? = effectiveItem
-    private var episode = initialEpisode
+    // 多集网盘剧集用真实集号（可能不是从 1 开始），否则用传入的初始集。
+    private var episode = if (bypassEpisodes.isNotEmpty()) bypassEpisodes.first().number else initialEpisode
     private var playbackData: Playback? = null
     private var playSources: PlaySources? = null
     private var exoPlayer: ExoPlayer? = null
@@ -346,21 +355,45 @@ class PlayerScreen(
     }
 
     /** bypass 启动：直接用传入的 Playback，跳过内容库取链/剧集/线路/片头探测。 */
-    private fun startBypass() {
-        val pb = bypassPlayback ?: return
+    private fun startBypass() = startBypassAt(episode)
+
+    /** 当前集的候选清晰度池（多集时取该集预取的直链，否则单视频候选）。 */
+    private fun bypassPoolAt(ep: Int): List<Playback> =
+        if (bypassEpisodes.size > 1) {
+            bypassEpisodes.firstOrNull { it.number == ep }?.playbacks ?: emptyList()
+        } else bypassCandidates
+
+    /**
+     * 按集号启动 bypass。多集时从内存数组取该集候选（零网络），并更新替身 id 为该集 historyId，
+     * 让续播/历史按集命中；单视频时行为与原来完全一致。
+     */
+    private fun startBypassAt(ep: Int) {
+        val pool = bypassPoolAt(ep)
+        val pb: Playback
+        if (bypassEpisodes.size > 1) {
+            if (pool.isEmpty()) return
+            // 切集时保持当前清晰度；首次启动时 actualQuality 为 null，用初始集的清晰度
+            val desired = actualQuality ?: bypassPlayback?.quality
+            val target = desired?.let { q -> pool.firstOrNull { it.quality == q } } ?: pool.first()
+            pb = target
+            // 切集后替身 id 换成该集 historyId，续播按集命中
+            val entry = bypassEpisodes.first { it.number == ep }
+            mediaItem = surrogateItem?.copy(id = entry.historyId)
+        } else {
+            pb = bypassPlayback ?: return
+        }
         val item = mediaItem ?: return
-        playbackData = pb.copy(qualities = bypassCandidates.mapNotNull { it.quality }.distinct().ifEmpty { null })
+        playbackData = pb.copy(qualities = pool.mapNotNull { it.quality }.distinct().ifEmpty { null })
         actualQuality = pb.quality
-        saveHistory()
         val generation = ++loadGeneration
         startedPlayback = false
-        playingEpisode = episode
+        playingEpisode = ep
         sourceStarted = false
         activeMediaId = null
         showBuffering(true)
         updateHeader(item)
         syncButtons()
-        startExoPlayer(item, playbackData!!, episode, null, generation)
+        startExoPlayer(item, playbackData!!, ep, null, generation)
     }
 
     override fun onHidden() {
@@ -1602,12 +1635,13 @@ class PlayerScreen(
         PlaybackPreferences.quality = quality
         exoPlayer?.let { if (it.currentPosition > 0L) resumeAtSec = it.currentPosition / 1000.0 }
         if (bypass) {
-            // 网盘清晰度是多条独立直链，从候选里按 quality 选，保留播放位置后重播。
-            val target = bypassCandidates.firstOrNull { it.quality == next }
-                ?: bypassCandidates.minByOrNull { kotlin.math.abs((it.quality?.rank ?: 0) - next.rank) }
+            // 网盘清晰度是多条独立直链，从当前集的候选里按 quality 选，保留播放位置后重播。
+            val pool = bypassPoolAt(episode)
+            val target = pool.firstOrNull { it.quality == next }
+                ?: pool.minByOrNull { kotlin.math.abs((it.quality?.rank ?: 0) - next.rank) }
                 ?: return
             val item = mediaItem ?: return
-            playbackData = target.copy(qualities = bypassCandidates.mapNotNull { it.quality })
+            playbackData = target.copy(qualities = pool.mapNotNull { it.quality })
             actualQuality = target.quality
             sourceStarted = false
             startedPlayback = false
@@ -1620,7 +1654,11 @@ class PlayerScreen(
         loadAndStart(retry = false, fromSource = playSources?.current)
     }
 
-    private fun nextEpisode(): Int? = if (bypass) null else mediaItem?.let { Rules.nextEpisode(it, episode) }
+    private fun nextEpisode(): Int? = when {
+        bypass && bypassEpisodes.size > 1 -> bypassEpisodes.map { it.number }.firstOrNull { it > episode }
+        bypass -> null
+        else -> mediaItem?.let { Rules.nextEpisode(it, episode) }
+    }
 
     private fun hasNextEpisode(): Boolean = nextEpisode() != null
 
@@ -1639,7 +1677,7 @@ class PlayerScreen(
     }
 
     private fun selectEpisode(targetEpisode: Int) {
-        saveHistory()
+        saveHistory()   // 先按旧集 id 存进度，之后 mediaItem 才会被换成新集
         startedPlayback = false
         episode = targetEpisode
         resumeAtSec = 0.0
@@ -1649,7 +1687,11 @@ class PlayerScreen(
         bufferSamples.clear()
         bufferScene = "playing"
         closePanel()
-        loadAndStart(retry = false, fromSource = null)
+        if (bypass && bypassEpisodes.size > 1) {
+            startBypassAt(targetEpisode)   // 纯内存切集，零网络
+        } else {
+            loadAndStart(retry = false, fromSource = null)
+        }
     }
 
     private fun saveHistory() {

@@ -27,7 +27,7 @@ interface Navigator {
     fun openCloudDrives()
     fun openShareSearch()
     fun openMyQuark()
-    fun openPlayer(playback: app.panda.tv.model.Playback, title: String, candidates: List<app.panda.tv.model.Playback> = emptyList())
+    fun openPlayer(playback: app.panda.tv.model.Playback, title: String, candidates: List<app.panda.tv.model.Playback> = emptyList(), episodes: List<app.panda.tv.tvbox.QuarkEpisodeParser.EpisodePlaybacks> = emptyList())
     fun openDetail(id: String)
     fun openPerson(id: String, nameHint: String? = null, photoHint: String? = null)
     fun openPlayer(id: String, episode: Int? = null, episodeKey: String? = null)

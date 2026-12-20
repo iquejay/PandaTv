@@ -10,11 +10,15 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import app.panda.tv.tvbox.QuarkPlaybackMapper
 import app.panda.tv.tvbox.QuarkPlaybackMapper.toPlayback
+import app.panda.tv.tvbox.QuarkEpisodeParser
 import app.panda.tv.tvbox.QuarkShareKit
+import app.panda.tv.tvbox.QuarkVideoFilter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -40,6 +44,9 @@ class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private lateinit var statusTv: TextView
     private lateinit var pathTv: TextView
     private var loadJob: Job? = null
+
+    /** 目录含视频判断缓存，跨目录复用，避免重复列目录请求。 */
+    private val dirVideoCache = mutableMapOf<String, Boolean>()
 
     /** 目录栈：[fid, 名称]，根为 ("0", "我的夸克")。 */
     private val stack = mutableListOf("0" to "我的夸克")
@@ -156,10 +163,17 @@ class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                     if (e.message?.contains("登录") == true) nav.openCloudDrives()
                     return@launch
                 }
-            val sorted = files.sortedWith(compareByDescending<QuarkShareKit.QuarkFile> { it.dir }.thenBy { it.name })
-            status("共 ${sorted.size} 项 · 视频 ${sorted.count { nav.app.tvBox.quarkShareKit.isVideo(it) }} 个")
+            status("正在筛选视频…")
+            val kit = nav.app.tvBox.quarkShareKit
+            val filtered = withContext(Dispatchers.IO) { QuarkVideoFilter.filter(files, kit, dirVideoCache) }
+            val sorted = filtered.items.sortedWith(compareByDescending<QuarkShareKit.QuarkFile> { it.dir }.thenBy { it.name })
+            val hidden = filtered.hiddenFiles + filtered.hiddenDirs
+            status(buildString {
+                append("显示 ${sorted.size} 项")
+                if (hidden > 0) append(" · 已隐藏 $hidden 项非视频/空目录")
+            })
             if (sorted.isEmpty()) {
-                listCol.addView(Theme.label(ctx, "这个目录是空的", sp = 15f, color = Theme.PAPER_52))
+                listCol.addView(Theme.label(ctx, "这个目录没有可播放的视频", sp = 15f, color = Theme.PAPER_52))
                 return@launch
             }
             for (f in sorted) listCol.addView(buildRow(f))
@@ -258,17 +272,53 @@ class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private fun play(f: QuarkShareKit.QuarkFile) {
         loadJob?.cancel()
         loadJob = scope.launch {
+            val kit = nav.app.tvBox.quarkShareKit
             status("正在获取「${f.name}」的播放地址…")
-            val list = withContext(Dispatchers.IO) { nav.app.tvBox.quarkShareKit.resolvePlay(f.fid, f.name) }
-                .getOrElse { e ->
-                    status("取链失败：${e.message ?: "网络异常"}")
-                    nav.toast("取链失败：${e.message ?: "网络异常"}")
-                    return@launch
-                }
-            status("已获取 ${list.size} 个清晰度，开始播放")
-            val historyId = QuarkPlaybackMapper.historyId(f.fid)
-            val playbacks = list.map { it.toPlayback(historyId) }
-            nav.openPlayer(playbacks.first(), f.name, playbacks)
+
+            // 1) 列当前目录，尝试聚合成剧集（≥2 集且命名规范）
+            val group = withContext(Dispatchers.IO) {
+                kit.listFiles(stack.last().first).getOrNull()?.let { QuarkEpisodeParser.group(it) }
+            }
+            if (group == null || group.episodes.size < 2) {
+                // 单视频：走原路径，零回归
+                val list = withContext(Dispatchers.IO) { kit.resolvePlay(f.fid, f.name) }
+                    .getOrElse { e ->
+                        status("取链失败：${e.message ?: "网络异常"}")
+                        nav.toast("取链失败：${e.message ?: "网络异常"}")
+                        return@launch
+                    }
+                status("已获取 ${list.size} 个清晰度，开始播放")
+                val playbacks = list.map { it.toPlayback(QuarkPlaybackMapper.historyId(f.fid)) }
+                nav.openPlayer(playbacks.first(), f.name, playbacks)
+                return@launch
+            }
+
+            // 2) 多集剧集：并发预取全部集的直链，切集时纯内存切换
+            status("检测到 ${group.episodes.size} 集，正在准备剧集…")
+            val entries = group.episodes
+            val resolved = withContext(Dispatchers.IO) {
+                entries.map { entry ->
+                    async {
+                        val list = kit.resolvePlay(entry.file.fid, entry.file.name).getOrElse { emptyList() }
+                        val historyId = QuarkPlaybackMapper.historyId(entry.file.fid)
+                        QuarkEpisodeParser.EpisodePlaybacks(
+                            number = entry.number,
+                            title = entry.file.name,
+                            historyId = historyId,
+                            playbacks = list.map { it.toPlayback(historyId) },
+                        )
+                    }
+                }.awaitAll()
+            }.filter { it.playbacks.isNotEmpty() }
+
+            if (resolved.isEmpty()) {
+                status("剧集取链失败，请检查网络或重新登录夸克")
+                nav.toast("剧集取链失败")
+                return@launch
+            }
+            val first = resolved.first()
+            status("已准备 ${resolved.size} 集，开始播放")
+            nav.openPlayer(first.playbacks.first(), group.title, first.playbacks, resolved)
         }
     }
 }
