@@ -50,8 +50,8 @@ internal class TvBoxSpiderRuntime(
     private val trust = SpiderJarTrust(
         File(jarCacheDir.parentFile, "tvbox-spider-trust.json"),
         jarCacheDir,
-        ::downloadJar,
         assetReader = { name -> appContext.assets.open(name).use { it.readBytes() } },
+        download = ::downloadJar,
     )
     private val searchClient = client.newBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)

@@ -168,3 +168,7 @@ C 类里 `PlayerScreen` 的 bypass 改动是主要功能，PR 时重点说明其
 
 - 回退：新增文件可整体删除；锚点均为局部新增/包装，逐个回退即可回到上游行为。
 - 行为提醒：`PlaybackService.prioritizeSites` 仅排序不删源，`DEAD` 源仍会在其余源都失败时被尝试。
+
+**附：测试目录与 `SpiderJarTrust` 构造参数顺序（2026-12-21）**
+- 稀疏检出补加 `tv/app/src/test`（`git sparse-checkout add tv/app/src/test`），全量单测 328 个可运行。
+- `SpiderJarTrust` 构造参数顺序改为 `(approvalsFile, jarDir, assetReader = null, download)`，让上游旧测试的尾随 lambda 仍绑定 `download`；`TvBoxSpiderRuntime` 调用点同步改为命名参数（`assetReader = {...}, download = ::downloadJar`）。合上游时保留此顺序，否则 `SpiderJarTrustTest` 会编译失败。

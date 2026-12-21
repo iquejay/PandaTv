@@ -383,7 +383,8 @@ interface CloudProviderBackend {
 
 ### 10.4 构建与验证
 
-- `:app:compileDebugKotlin`、`:app:assembleDebug` 通过；`:app:testDebugUnitTest` 9/9 通过（`SourceGovernanceTest`：自动禁用/手动禁用/墓碑/恢复、健康排序与 TTL、直播隐藏/排序/过期）。
+- `:app:compileDebugKotlin`、`:app:assembleDebug` 通过；`:app:testDebugUnitTest` **全量 328/328 通过**（新增 `SourceGovernanceTest` 9 个；另把稀疏检出里的 `tv/app/src/test` 重新加入后，顺带修复了 Phase 1 遗留的 `SpiderJarTrustTest` 编译问题：`SpiderJarTrust` 的 `assetReader` 参数调到 `download` 之前，`TvBoxSpiderRuntime` 调用点改为命名参数 `assetReader=` / `download=`）。
+- APK 校验：`unzip -l app-debug.apk` 含 `assets/quark-spider.jar`，不含 `community/*`（社区源清单不进包）。
 - **模拟器冒烟（Pixel_API_30 / Android 11，`app-debug.apk`）**：
   - 设置 → 线路与直播 → 顶部「源体检」→ 源体检页正常渲染（2 站点：爱看（官方）、夸克网盘；1 直播源：央视频道 17 频道）。
   - 单站「检测」：爱看（官方）→「可用 · 1269ms」，汇总变「可用 1 · 未检测 1」，`tvbox-source-health.json` 落盘。

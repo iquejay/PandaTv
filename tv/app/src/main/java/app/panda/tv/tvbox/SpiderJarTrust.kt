@@ -29,9 +29,9 @@ class SpiderJarReview internal constructor(
 internal class SpiderJarTrust(
     private val approvalsFile: File,
     private val jarDir: File,
-    private val download: (String) -> ByteArray,
     /** 读取随 App 内置的插件（`asset://<name>`）；内置插件视同已批准且共享云盘凭证。 */
     private val assetReader: ((String) -> ByteArray)? = null,
+    private val download: (String) -> ByteArray,
 ) {
     data class Approval(val sha256: String, val shareCloud: Boolean)
     data class AuthorizedJar(val file: File, val approval: Approval)
