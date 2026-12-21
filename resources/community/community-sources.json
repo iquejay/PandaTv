@@ -1,37 +1,46 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-21",
-  "note": "社区公开分享的第三方源清单（仅供手动添加，不随 App 打包）。调研记录，全部未实测；status 由使用者自己维护：untried=未试 / enabled=启用中 / disabled=手动禁用 / dead=已失效。",
+  "updatedAt": "2026-12-22",
+  "note": "社区公开分享的第三方源清单（仅供手动添加，不随 App 打包）。status 由使用者维护：untried=未试/enabled=启用中/disabled=手动禁用/dead=已失效。2026-12-22 通过系统 python 做了 HTTP 直连体检，并在小米电视挂载 5 个可达源（见各条 notes）。",
   "entries": [
     {
       "id": "xhz-4k",
       "name": "小盒子 4K",
       "category": "vod-4k",
       "url": "http://xhztv.top/4k.json",
-      "tags": ["4K", "单仓"],
-      "notes": "4K 专仓；同站另有单仓 xhztv.top/xhz、多仓 xhztv.top/dc",
-      "status": "untried",
-      "lastChecked": null
+      "tags": [
+        "4K",
+        "单仓"
+      ],
+      "notes": "4K 专仓；同站另有单仓 xhztv.top/xhz、多仓 xhztv.top/dc | HTTP 200，电视已挂载为第2顺位，解析出站点",
+      "status": "enabled",
+      "lastChecked": "2026-12-22"
     },
     {
       "id": "ouge-4k",
       "name": "欧歌 4K",
       "category": "vod-4k",
       "url": "http://tv.nxog.top/m",
-      "tags": ["4K", "聚合"],
-      "notes": "4K 聚合，另有单线路接口",
-      "status": "untried",
-      "lastChecked": null
+      "tags": [
+        "4K",
+        "聚合"
+      ],
+      "notes": "4K 聚合，另有单线路接口 | ConnectionResetError：连接被重置",
+      "status": "dead",
+      "lastChecked": "2026-12-22"
     },
     {
       "id": "xiaxia-4k",
       "name": "夏夏影视 4K",
       "category": "vod-4k",
       "url": "https://11405.kstore.space/xiaye/qk4k.json",
-      "tags": ["4K", "单仓"],
-      "notes": "12-18 调研时记录可用",
-      "status": "untried",
-      "lastChecked": null
+      "tags": [
+        "4K",
+        "单仓"
+      ],
+      "notes": "12-18 调研时记录可用 | HTTP 200，电视已挂载为第3顺位；含 spider.jar 待授权",
+      "status": "enabled",
+      "lastChecked": "2026-12-22"
     },
     {
       "id": "qihao-4k",
@@ -39,7 +48,13 @@
       "category": "vod-4k",
       "url": "https://github.com/SauronLi/TVConfig",
       "file": "柒豪4K.json",
-      "tags": ["4K", "drpy", "csp_MyQuark", "csp_MyAli", "csp_MyUc"],
+      "tags": [
+        "4K",
+        "drpy",
+        "csp_MyQuark",
+        "csp_MyAli",
+        "csp_MyUc"
+      ],
       "notes": "混合源：drpy2 JS + 网盘插件挂用户自己的夸克/阿里/UC；需自行从仓库取 raw 地址",
       "status": "untried",
       "lastChecked": null
@@ -50,7 +65,11 @@
       "category": "vod-4k",
       "url": "https://github.com/niubihu1/tvbox",
       "file": "1.json",
-      "tags": ["4K", "综合", "每天测活"],
+      "tags": [
+        "4K",
+        "综合",
+        "每天测活"
+      ],
       "notes": "197 站 / 38 个 4K 网盘源 / 直播 2104 条；需从仓库取 raw 地址",
       "status": "untried",
       "lastChecked": null
@@ -60,50 +79,65 @@
       "name": "饭太硬",
       "category": "vod",
       "url": "http://www.饭太硬.net/tv",
-      "tags": ["综合", "单仓"],
-      "notes": "老牌仓，域名/地址可能变动",
+      "tags": [
+        "综合",
+        "单仓"
+      ],
+      "notes": "老牌仓，域名/地址可能变动 | 中文域名需 IDNA 转码，curl 探测未完成",
       "status": "untried",
-      "lastChecked": null
+      "lastChecked": "2026-12-22"
     },
     {
       "id": "feimao",
       "name": "肥猫",
       "category": "vod",
       "url": "http://6296.kstore.vip/facat.json",
-      "tags": ["综合", "单仓"],
-      "notes": "另有 http://肥猫.net/",
-      "status": "untried",
-      "lastChecked": null
+      "tags": [
+        "综合",
+        "单仓"
+      ],
+      "notes": "另有 http://肥猫.net/ | HTTP 200，电视已挂载为第4顺位；含 spider.jar 待授权",
+      "status": "enabled",
+      "lastChecked": "2026-12-22"
     },
     {
       "id": "laoliubei",
       "name": "老刘备",
       "category": "vod",
       "url": "http://raw.liucn.cc/box/m.json",
-      "tags": ["综合", "单仓"],
-      "notes": "",
-      "status": "untried",
-      "lastChecked": null
+      "tags": [
+        "综合",
+        "单仓"
+      ],
+      "notes": "HTTP 200，电视已挂载为第5顺位；含 spider.jar 待授权",
+      "status": "enabled",
+      "lastChecked": "2026-12-22"
     },
     {
       "id": "xiaoma",
       "name": "小马",
       "category": "vod",
       "url": "http://szyyds.cn/tv/x.json",
-      "tags": ["综合", "单仓"],
-      "notes": "",
-      "status": "untried",
-      "lastChecked": null
+      "tags": [
+        "综合",
+        "单仓"
+      ],
+      "notes": "HTTP 200，电视已挂载为第6顺位；含 spider.jar 待授权",
+      "status": "enabled",
+      "lastChecked": "2026-12-22"
     },
     {
       "id": "qiaoji",
       "name": "巧技",
       "category": "vod",
       "url": "http://cdn.qiaoji8.com/tvbox.json",
-      "tags": ["综合", "单仓"],
-      "notes": "",
-      "status": "untried",
-      "lastChecked": null
+      "tags": [
+        "综合",
+        "单仓"
+      ],
+      "notes": "DNS 解析失败：nodename nor servname provided",
+      "status": "dead",
+      "lastChecked": "2026-12-22"
     },
     {
       "id": "gaotian",
@@ -111,7 +145,10 @@
       "category": "vod",
       "url": "https://github.com/gaotianliuyun/gao",
       "file": "js.json",
-      "tags": ["综合", "drpy"],
+      "tags": [
+        "综合",
+        "drpy"
+      ],
       "notes": "大量 drpy JS 源；需从仓库取 raw 地址",
       "status": "untried",
       "lastChecked": null
@@ -121,7 +158,10 @@
       "name": "jovian-zhibai 聚合仓",
       "category": "aggregator",
       "url": "https://github.com/jovian-zhibai/tvbox-sync-config",
-      "tags": ["聚合", "每天测速"],
+      "tags": [
+        "聚合",
+        "每天测速"
+      ],
       "notes": "12-20 检查 20/20 成功；取仓库内输出配置的 raw 地址",
       "status": "untried",
       "lastChecked": null
@@ -131,7 +171,10 @@
       "name": "Lightconer 聚合仓",
       "category": "aggregator",
       "url": "https://github.com/Lightconer/tvbox-ysc-config",
-      "tags": ["聚合", "测速"],
+      "tags": [
+        "聚合",
+        "测速"
+      ],
       "notes": "10 个源约 9 个成功",
       "status": "untried",
       "lastChecked": null
@@ -141,7 +184,10 @@
       "name": "ReneT3 聚合肥猫/饭太硬等多仓",
       "category": "aggregator",
       "url": "https://github.com/ReneT3/tvbox-ysc-config",
-      "tags": ["聚合", "测速"],
+      "tags": [
+        "聚合",
+        "测速"
+      ],
       "notes": "产出多仓与单仓订阅",
       "status": "untried",
       "lastChecked": null
@@ -151,7 +197,10 @@
       "name": "ym-tvbox 自动合并",
       "category": "aggregator",
       "url": "https://github.com/YiMing918/ym-tvbox",
-      "tags": ["聚合", "每天"],
+      "tags": [
+        "聚合",
+        "每天"
+      ],
       "notes": "peter_tvbox_pro.json 每天自动合并",
       "status": "untried",
       "lastChecked": null
@@ -161,7 +210,10 @@
       "name": "tvyuan 多仓",
       "category": "aggregator",
       "url": "https://github.com/25175/tvyuan",
-      "tags": ["聚合", "每小时测速"],
+      "tags": [
+        "聚合",
+        "每小时测速"
+      ],
       "notes": "tvbox_multi.json 支持多仓切换；jsDelivr 与 Gitee 双线路",
       "status": "untried",
       "lastChecked": null
@@ -171,7 +223,11 @@
       "name": "mediasources 去重排序",
       "category": "aggregator",
       "url": "https://github.com/lebond2021/mediasources",
-      "tags": ["聚合", "去重", "反查 jar"],
+      "tags": [
+        "聚合",
+        "去重",
+        "反查 jar"
+      ],
       "notes": "各仓站点去重 + 修正 key + 按 csp 类名反查 jar + 按可用性排序",
       "status": "untried",
       "lastChecked": null
@@ -181,7 +237,11 @@
       "name": "FongMi/CatVodSpider（插件工程）",
       "category": "plugin",
       "url": "https://github.com/FongMi/CatVodSpider",
-      "tags": ["csp_PanSou", "csp_Alist", "官方协议"],
+      "tags": [
+        "csp_PanSou",
+        "csp_Alist",
+        "官方协议"
+      ],
       "notes": "spider 插件工程，产出 custom_spider.jar；与自研 csp_Quark 同一套协议",
       "status": "untried",
       "lastChecked": null
@@ -191,7 +251,10 @@
       "name": "CatVodSpider-standalone",
       "category": "plugin",
       "url": "https://github.com/gongchuang1089/CatVodSpider-standalone",
-      "tags": ["零依赖", "参考实现"],
+      "tags": [
+        "零依赖",
+        "参考实现"
+      ],
       "notes": "纯 Java 零依赖 spider.jar，剩约 5 站；HTTP 抗干扰做法可参考",
       "status": "untried",
       "lastChecked": null
@@ -201,7 +264,11 @@
       "name": "zbds IPTV4",
       "category": "live",
       "url": "http://live.zbds.top/tv/iptv4.txt",
-      "tags": ["直播", "央视/卫视", "m3u/txt"],
+      "tags": [
+        "直播",
+        "央视/卫视",
+        "m3u/txt"
+      ],
       "notes": "可换 .m3u；调研记录 633 频道、可播率 86%",
       "status": "untried",
       "lastChecked": null
@@ -211,7 +278,11 @@
       "name": "Qingyxiong/live-sources",
       "category": "live",
       "url": "https://github.com/Qingyxiong/live-sources",
-      "tags": ["直播", "每小时测活", "EPG"],
+      "tags": [
+        "直播",
+        "每小时测活",
+        "EPG"
+      ],
       "notes": "附 EPG epg.erw.cc/all.xml，可用 jsDelivr 镜像",
       "status": "untried",
       "lastChecked": null
@@ -221,7 +292,12 @@
       "name": "Lightconer/TVBox-Sources",
       "category": "live",
       "url": "https://github.com/Lightconer/TVBox-Sources",
-      "tags": ["直播", "每4小时测速", "台标", "EPG"],
+      "tags": [
+        "直播",
+        "每4小时测速",
+        "台标",
+        "EPG"
+      ],
       "notes": "生成 live.m3u / live.txt",
       "status": "untried",
       "lastChecked": null
@@ -231,7 +307,10 @@
       "name": "mymsnn/DailyIPTV",
       "category": "live",
       "url": "https://github.com/mymsnn/DailyIPTV",
-      "tags": ["直播", "ABC 分级"],
+      "tags": [
+        "直播",
+        "ABC 分级"
+      ],
       "notes": "140 个有效频道（12-20）",
       "status": "untried",
       "lastChecked": null
@@ -241,7 +320,10 @@
       "name": "Guovin/iptv-api",
       "category": "live",
       "url": "https://github.com/Guovin/iptv-api",
-      "tags": ["直播", "自动测速"],
+      "tags": [
+        "直播",
+        "自动测速"
+      ],
       "notes": "可自建测速生成源",
       "status": "untried",
       "lastChecked": null
@@ -251,7 +333,11 @@
       "name": "有魂直播",
       "category": "live",
       "url": "http://iyouhun.com/tv/zb",
-      "tags": ["直播", "量大", "死链多"],
+      "tags": [
+        "直播",
+        "量大",
+        "死链多"
+      ],
       "notes": "7136 频道，需靠测活过滤",
       "status": "untried",
       "lastChecked": null

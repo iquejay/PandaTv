@@ -25,6 +25,9 @@ internal class QuarkClient(private val context: Context) {
 
     class ShareHit(val resourceId: String, val title: String, val size: String, val score: Int, val updatedAt: String)
 
+    /** 自己网盘里已转存的历史资源：fid 可直接取链，无需再转存。 */
+    class OwnHit(val fid: String, val name: String, val path: String, val videoCount: Int, val isFolder: Boolean)
+
     class ShareFile(val fid: String, val name: String, val dir: Boolean, val size: Long, val category: Int)
 
     class PlayStream(val url: String, val cookie: String, val resolution: String, val format: String)
@@ -100,6 +103,94 @@ internal class QuarkClient(private val context: Context) {
         }
         return out.sortedWith(compareByDescending<ShareHit> { it.score }.thenByDescending { it.updatedAt })
             .distinctBy { it.title }
+    }
+
+    // ---------------------------------------------------------------- 搜索（自己网盘里已转存的历史资源，只读）
+
+    /**
+     * 在自己网盘里按文件名找已转存的资源。命中后直接对 fid 取链，不经过转存。
+     * 广度优先下钻，最多访问 120 个目录 / 3 层，避免账号文件多时拖慢搜索。
+     */
+    fun searchOwn(query: String): List<OwnHit> {
+        val needle = normalize(query)
+        if (needle.isEmpty()) return emptyList()
+        val queue = java.util.ArrayDeque<Triple<String, String, Int>>()
+        queue.add(Triple("0", "", 0))
+        val out = ArrayList<OwnHit>()
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 120 && out.size < 12) {
+            val (fid, path, depth) = queue.removeFirst()
+            val children = listOwn(fid) ?: continue
+            visited++
+            for (f in children) {
+                val matched = normalize(f.name).contains(needle)
+                if (f.dir) {
+                    if (matched) {
+                        val videos = collectOwnVideos(f.fid, 3)
+                        out.add(OwnHit(f.fid, f.name, path, videos.size, true))
+                    } else if (depth < 3) {
+                        queue.add(Triple(f.fid, if (path.isEmpty()) f.name else "$path/${f.name}", depth + 1))
+                    }
+                } else if ((f.category == 1 || QuarkEpisodes.isVideoName(f.name)) && matched) {
+                    out.add(OwnHit(f.fid, f.name, path, 0, false))
+                }
+                if (out.size >= 12) break
+            }
+        }
+        return out.sortedWith(compareByDescending<OwnHit> { it.isFolder }.thenByDescending { it.videoCount })
+    }
+
+    private fun normalize(name: String): String =
+        name.lowercase().replace(Regex("[\\s_·\\-]+"), "")
+
+    private fun collectOwnVideos(fid: String, maxDepth: Int): List<ShareFile> {
+        val videos = ArrayList<ShareFile>()
+        val seen = HashSet<String>()
+        fun walk(id: String, depth: Int) {
+            if (depth > maxDepth || !seen.add(id)) return
+            val children = listOwn(id) ?: return
+            for (c in children) {
+                if (c.dir) walk(c.fid, depth + 1)
+                else if (c.category == 1 || QuarkEpisodes.isVideoName(c.name)) videos.add(c)
+            }
+        }
+        walk(fid, 0)
+        return videos
+    }
+
+    /** 自己网盘的目录/文件 → 剧集表； EpisodeRef 的 shareUrl/pwdId 留空，播放时走 playOwn。 */
+    fun inspectOwn(fid: String, name: String, isFolder: Boolean): Pair<String, List<EpisodeRef>> {
+        cookie()
+        if (!isFolder) return name to listOf(EpisodeRef("", "", fid, 0, "正片", name, true))
+        val videos = collectOwnVideos(fid, 3).sortedBy { it.name }
+        check(videos.isNotEmpty()) { "目录内没有可播放的视频" }
+        val group = QuarkEpisodes.group(videos.map { QuarkEpisodes.File(it.fid, it.name, it.dir, it.size) }, name)
+        if (group != null) {
+            return group.title to group.entries.mapIndexed { index, e ->
+                EpisodeRef("", "", e.file.fid, index, e.label, e.file.name, e.main)
+            }
+        }
+        val single = videos.size == 1
+        return name to videos.mapIndexed { index, f ->
+            EpisodeRef("", "", f.fid, index, if (single) "正片" else f.name.substringBeforeLast('.').trim().ifEmpty { "第${index + 1}集" }, f.name, true)
+        }
+    }
+
+    /** 已转存的历史资源：fid 直接取链，跳过转存/定位。 */
+    fun playOwn(fid: String): PlayResult {
+        cookie()
+        val stream = resolveStream(fid)
+        val format = if (stream.format.contains("m3u8", true) || stream.url.contains(".m3u8", true)) "hls" else "mp4"
+        return PlayResult(
+            url = stream.url,
+            headers = linkedMapOf(
+                "Cookie" to stream.cookie,
+                "Referer" to "https://pan.quark.cn/",
+                "Origin" to "https://pan.quark.cn",
+                "User-Agent" to UA_BROWSER,
+            ),
+            format = format,
+        )
     }
 
     /** WPZSOU 资源号 → 真实夸克分享链接（异步任务轮询）。 */
