@@ -38,12 +38,13 @@ class QuarkShareKit(
     // 转存串行化，避免高频请求触发风控
     private val saveMutex = Mutex()
 
-    /** 转存结果。ok=false 时 msg 为可读原因。 */
+    /** 转存结果。ok=false 时 msg 为可读原因；topFids 为任务返回的顶层 fid（目录或视频），用于存完直接播放。 */
     data class SaveResult(
         val ok: Boolean,
         val title: String = "",
         val savedCount: Int = 0,
         val msg: String,
+        val topFids: List<String> = emptyList(),
     )
 
     /** 未登录 / Cookie 失效时抛出，UI 应引导重新扫码。 */
@@ -150,15 +151,20 @@ class QuarkShareKit(
                 val taskId = Json.text(Json.row(Json.row(saveRoot)["data"])["task_id"])
 
                 // 步骤 4：轮询任务（最多 30 次 × 600ms ≈ 18s）
-                val finished = if (taskId != null) pollTask(taskId, cookie) else true
-                if (!finished) {
-                    return@runCatching SaveResult(false, msg = "转存任务超时，请稍后在网盘中查看")
-                }
+                val taskData: Map<String, Any?> = if (taskId != null) {
+                    pollTask(taskId, cookie)
+                        ?: return@runCatching SaveResult(false, msg = "转存任务超时，请稍后在网盘中查看")
+                } else emptyMap()
+                val saveAs = Json.row(taskData["save_as"])
+                val topFids = (Json.list(saveAs["save_as_top_fids"]) + Json.list(taskData["save_as_top_fids"]))
+                    .mapNotNull { Json.text(it) }
+                    .distinct()
                 SaveResult(
                     ok = true,
                     title = title,
                     savedCount = fidList.size,
                     msg = "转存成功，已存入「我的网盘 / 来自:分享」",
+                    topFids = topFids,
                 )
             }.getOrElse { e ->
                 if (e is NotLoggedInException) throw e
@@ -262,18 +268,19 @@ class QuarkShareKit(
         }
     }
 
-    private fun pollTask(taskId: String, cookie: String): Boolean {
+    /** 轮询转存任务，完成时返回任务 data（含 save_as_top_fids），超时返回 null。 */
+    private fun pollTask(taskId: String, cookie: String): Map<String, Any?>? {
         repeat(30) {
             val root = getJson(
                 url = "$BASE/task?task_id=$taskId",
                 cookie = cookie,
                 referer = "https://pan.quark.cn/",
             )
-            val status = (Json.row(Json.row(root)["data"])["status"] as? Number)?.toInt()
-            if (status == 2) return true
+            val data = Json.row(Json.row(root)["data"])
+            if ((data["status"] as? Number)?.toInt() == 2) return data
             Thread.sleep(600)
         }
-        return false
+        return null
     }
 
     private fun postJson(

@@ -76,6 +76,9 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
     private var peopleHolder: LinearLayout? = null
     private var castTv: TextView? = null
     private var backdropView: ImageView? = null
+    // 网盘源面板：按片名搜夸克公开分享 → 转存 → 直接播放（新逻辑在 DetailQuarkPanel）。
+    private var quarkPanel: DetailQuarkPanel? = null
+    private var quarkBtn: View? = null
 
     override val view: View get() = container
 
@@ -95,9 +98,35 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
 
     override fun onDestroy() {
         destroyed = true
+        quarkPanel?.dismiss()
+        quarkPanel = null
         loadJob?.cancel()
         availabilityJob?.cancel()
         scope.cancel()
+    }
+
+    /** 网盘源面板打开时，返回键先收起面板。 */
+    override fun onBackPressed(): Boolean {
+        val panel = quarkPanel ?: return false
+        return panel.handleBack()
+    }
+
+    private fun openQuarkSource(item: MediaItem) {
+        if (quarkPanel != null) return
+        var created: DetailQuarkPanel? = null
+        val panel = DetailQuarkPanel(ctx, nav, item.title) {
+            if (quarkPanel === created) {
+                quarkPanel = null
+                if (!destroyed) quarkBtn?.requestFocus()
+            }
+        }
+        created = panel
+        quarkPanel = panel
+        container.addView(panel.view, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        ))
+        panel.open()
     }
 
     private fun load() {
@@ -407,8 +436,17 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         }
         fBtn.tag = "detail-favorite"
         favBtn = fBtn
+        val qBtn = Theme.pillButton(ctx, "网盘源", icon = TvIcon.SEARCH, padH = 18, padV = 10, sp = 14.5f).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = Theme.dp(ctx, 12)
+            }
+            setOnClickListener { openQuarkSource(item) }
+        }
+        qBtn.tag = "detail-quark"
+        quarkBtn = qBtn
         btnRow.addView(pBtn)
         btnRow.addView(fBtn)
+        btnRow.addView(qBtn)
         expandButton?.let { btnRow.addView(it) }
         infoCol.addView(summary)
         heroContent.addView(infoCol)
