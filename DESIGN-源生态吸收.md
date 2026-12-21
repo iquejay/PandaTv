@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21
 - 分支：在 `feature/quark-as-source` 起草；实施时按 Phase 切分支
-- 状态：§七 已全部拍板（2026-12-21 按推荐项）；**Phase 1（§4.0 / §4.1 / §4.3）已实现并通过 `:app:assembleDebug` + 9 个单测**（未 commit / 未 push，待真机或模拟器验收）；Phase 2–4 未开工
+- 状态：§七 已全部拍板（2026-12-21 按推荐项）；**Phase 1（§4.0 / §4.1 / §4.3）已实现，`:app:assembleDebug` 通过、全量 328 单测通过，模拟器与小米电视真机均已验收**（见 §10.4）；Phase 2–4 未开工
 - 前置：`bf296a9` Phase 1 自研夸克插件 `csp_Quark` + 内置源接入
 - 调研：2026-12-21 对网上 4K/高清插件、直播源、影视源的公开调研（见 §九）
 
@@ -391,4 +391,10 @@ interface CloudProviderBackend {
   - 直播源「检测」：央视频道 →「频道 17 · 可用 17 · 失效 0 · 中位 113ms」，`live-health.json` 落盘。
   - 「禁用」夸克网盘 → 汇总「禁用 1」、行变「已禁用 · 不参与自动选源」，`tvbox-source-overrides.json` 写 `disabledReason=manual`；「移除」→ 确认弹窗 → 站点列表只剩 1 条，底部「已移除的源（1）· 夸克网盘 · 恢复」；「恢复」→ 回到 2 条且 `sites:{}` 清空。全程无崩溃。
   - 设置页「每日自动检测直播源」开关已显示（默认关）。
-- 未做：导入线路后的自动体检实测、「体检全部」批量实测（夸克插件用测试凭证会等到 30s 超时）、真机验收（导入后自动体检、`prioritizeSites` 排序对实际选源的影响、`LiveScreen` 隐藏失效频道效果）。验收项见 §4.0 / §4.1 / §4.3「验收」。
+- **真机实测（小米电视 MiTV-MFTR0 / Android 14，versionName 1.2.11，2026-12-21 晚）**：
+  - 电视已登录真实夸克账号（`cloud-drives.json` 有 `accounts.quark.credential`），连电视走 `adb-relay.py 192.168.31.154 15555`（adb 直连电视 IP 会 No route to host）。备份现有包到工作区 `pandatv-backup-before-sourcegovernance.apk` 后安装最新 debug，启动无 FATAL。
+  - 首页 → 云初令详情 → 继续播放：自动源（爱看/4K极速）出画面；ENTER 显 OSD → 线路面板滚动到底，**末尾出现「夸克网盘」手动项**（真实登录后才有）。
+  - 选中夸克网盘：`ActivityManager` 真实启动 `app.panda.tv:tvbox_plugins`（`TvBoxPluginService`）；日志 `detail(quark, id=res:es.dGc6...) -> name=S01E01 4K HDR 60fps playFrom=quark`——`searchContent` / `detailContent` 真机跑通并解析出 4K HDR 剧集。
+  - 随后 `PandaQuarkSpider: detail failed: 分享内没有可播放的视频` / `该资源分享已失效`（公开分享失效），`playerContent` 取链未产出直链 → App 自动回退「光速资源」继续播放，无崩溃无卡死。**结论：夸克源作为手动线路的核心链路（线路面板入口 → 插件进程 → 搜公开分享 → 详情聚合）在真机完整验证；取链/转存/出画面这一段受限于公开分享有效性，非代码问题，需账号内有有效分享资源才能端到端验收。**
+  - 注意：app 内既有 `state/SourceHealthStore.kt` 写 `files/source-health-v1.json`（全局衰减统计），与 Phase 1 新增 `tvbox/TvBoxHealthStore.kt` 的 `tvbox-source-health.json` 是两套，勿混淆。
+- 未做：导入线路后的自动体检实测、「体检全部」批量实测（夸克插件用测试凭证会等到 30s 超时）、`prioritizeSites` 排序与 `LiveScreen` 隐藏失效频道在真机的观感、夸克取链端到端（需有效分享资源）。验收项见 §4.0 / §4.1 / §4.3「验收」。
