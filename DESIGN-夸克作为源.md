@@ -71,6 +71,12 @@ PlayerScreen ──► PlaybackService.resolve(item, episode, ...)
 | `Episode` | `title, url, format("hls"|"mp4"|"tvbox"), number, tvBoxSiteKey, tvBoxPlayFlag, tvBoxRawId` |
 | `Playback` | `url, format, sourceKey, quality, headers, publicMedia, mediaHeaderAddress…` |
 
+> **上游 47a45e0（TV 1.2.11）变更（已同步，本设计按新版本对齐）**：
+> - `Playback` 新增 `lineKey`、`drpy`；首帧渲染后 `PlayerScreen` 调 `playbackService.confirmPlayback(itemId, episode, lineKey)` 记住「这条线路能播」，下一集/重试沿用（`confirmedLines`）。
+> - `PlaySources` 新增 `manual`；线路面板第一行固定是「自动选择」（`Copy.Extra.AUTOMATIC_LINE`），后面才是各源；手动选过的源按作品记住（`preferred` / `hasManualSelection`）。
+> - 自动模式的 `contest(...)` 会把同组多条 `Attempt` **并行**探测、按到达速度抢跑；所以「排在列表最后」不等于「只兜底」，要显式分组（见 3.4）。
+> - 候选搜索 `searchCandidates(...)` 新增 `lookup: CatalogueLookup` 参数，`searchBuiltInCandidates` / `searchCustomRouteCandidates` 都带上了它；`PlaybackService.resolve(..., automatic: Boolean)` 多了 `automatic`。
+
 现有 `Playback` 已经支持带请求头的源：`PlayerScreen.startExoPlayer` 在 `!pb.publicMedia && pb.headers.isNotEmpty()` 时用 `DefaultHttpDataSource` 下发 UA 和额外头。夸克直链需要的 `Cookie`（含 `Video-Auth` 和轮换后的 `__puus`）、`Referer`、`Origin`、`User-Agent` 已经在 `QuarkPlaybackMapper.QuarkPlay.toPlayback()` 里组装好了。**播放内核这一层不需要为夸克做任何事**，bypass 只是绕过了前面的取源服务。
 
 历史相关：正常播放写历史的 id 是 `mediaItem.id`（豆瓣条目 id），历史页用 id 去豆瓣库查条目展示；夸克现在用 `db-<hash>` 替身 id，所以历史页查不到 → 被过滤。
@@ -145,6 +151,8 @@ resolveQuark(episode, source):
   5. kit.resolvePlay(fid, title) → 选流（沿用 QuarkPlaybackMapper 的映射与 Q480P 过滤，固定取最高档）
   6. 返回 Playback(url, format, headers=Cookie/Referer/Origin/UA, quality,
                   sourceKey="quark:<shareId>", episodePlan = 选集标签/分组)
+     （candidateId / lineKey / drpy 由 PlaybackService 的 winner.complete 统一补齐，
+       所以 attempt.lineKey 要稳定可匹配：单线路时等于 source.key = "quark:<shareId>"）
 ```
 
 - **失败兜底**：未登录 → 抛出 `Copy` 可读提示（“夸克网盘未登录，请在设置里扫码”），播放页走现有的错误/重试提示；转存失败/取链失败 → 抛可读原因，线路可切回其他源。
@@ -152,12 +160,16 @@ resolveQuark(episode, source):
 - **转存去重**：同一 shareId 只转存一次（`quark-saved.json` + 内存缓存）。
 - **空间**：转存整目录（如 43 个文件）到「来自：分享」，与现在的行为一致。
 
-### 3.4 线路面板里的呈现与选源策略
+### 3.4 线路面板里的呈现与选源策略（对齐上游新面板）
 
-- 有夸克候选时，`sources(item, ep)` 自动多出「夸克网盘」一项（`From` 参数即可切，`selectSource` 走现有逻辑）。
-- **默认不抢其他源**：夸克候选排在列表末尾，只有其它源都没有/都失败时才自动落到夸克；也可以在线路面板手动选「夸克网盘」。设置里加一个开关「优先使用夸克网盘」（默认关）。
-- 记住用户上次选的线路（`selectedLines` / `selected` 已按 `item.id:episodeKey` 存）。
+- 有夸克候选时，`sources(item, ep)` 自动把「夸克网盘」放进源列表；线路面板第一行仍是上游的「自动选择」，夸克是后面的可选项之一。
+- **默认不抢其他源（手动可选 + 自动仅兜底）**：上游自动模式的 `contest(...)` 会在同一组里并行探测多条 `Attempt` 抢播；如果夸克候选混在自动主组里，会在后台被转存+取链甚至抢赢。所以给 provider 打 `autoFallback` 标记，`PlaybackService.choose` 里：
+  - 自动模式（`asked == null`）：主分组/`tryGroup` 排除 `autoFallback` 的 Attempt，只有其他源全部失败后的兜底阶段才放进去；
+  - 手动模式（`from = "quark:<shareId>"`，即在线路面板选「夸克网盘」）：直接走 `asked` 路径，只探测夸克。
+- **手动选夸克后的延续**：`winner.complete` 会补 `lineKey = "quark:<shareId>"`；首帧渲染后 `confirmPlayback` 记住这条线，下一集、重试、自动连播由 `confirmedLines`/`keep` 继续走夸克；`PlaySources.manual = true`，面板里「夸克网盘」显示为当前选中。
+- 设置里可加开关「优先使用夸克网盘」（默认关）：打开后夸克按普通源参与自动排序（不进 `autoFallback`），由 `source.priority` 决定名次。
 - 综艺集数：夸克解析出来的集数 N 可能多于/少于豆瓣条目的集数。`Episode.number` 使用**夸克自己的 1..N**；线路切换时 `PlaybackMatchers` 按数字对齐，豆瓣只标“全 20 集”时不受影响；若豆瓣集数少且用户从豆瓣选集点集，按数字序号对齐到夸克同一 number（对齐不到则停在第 1 集并提示）。
+- 失败态：手动选夸克但失败时，上游 `showError` 会显示 `MANUAL_LINE_FAILED` 并提供「线路」按钮，夸克的错误文案（未登录/转存失败）作为可读信息带出即可。
 
 ### 3.5 统一选集面板与「正片 / 加更」Tab
 
@@ -207,9 +219,10 @@ val episodePlan: List<EpisodeSlot>? = null
 
 - 新增：`QuarkSourceProvider.kt`（搜 → 候选）、`QuarkResolve.kt`（转存/定位/取链/Playback 组装 + 已转存缓存 `quark-saved.json`）、`QuarkShareKit.inspectShare()`。
 - 修改（少量钩子）：
-  - `PlaybackService`：构造参数加 `extraProviders: List<SourceProvider> = emptyList()`；`searchCandidates` 聚合内置/自定义之外加 provider；`resolveAtVersion` 在 `format=="quark"` 时走 `resolveQuark`；`Playback` 加 `episodePlan`（带默认值）或单独的侧通道。
+  - `PlaybackService`：构造参数加 `extraProviders: List<SourceProvider> = emptyList()`；`searchCandidates`（新版带 `lookup: CatalogueLookup`）在默认/自定义之外调用 provider 的 `search(item, hints, early)`；`resolveAtVersion` 在 `format=="quark"` 时走 `resolveQuark`（`winner.complete` 自动补 `lineKey/drpy/candidateId`）；`choose` 里按 `autoFallback` 把夸克从自动主组挪到兜底阶段（见 3.4）；`Playback` 加 `episodePlan`（带默认值）或侧通道。
   - `PlayerScreen`：选集面板/下一集支持 `episodePlan`。
   - `PandaTvApp`：把 `QuarkSourceProvider` 注入 `PlaybackService`。
+  - 注意：上游 `changeQuality` 已改成 `loadAndStart(retry = false, fromSource = null)`（自动线）；我们的 bypass 分支已在合并时保留，Phase 3 删除时一并处理。
 - 验收（真机）：
   1. 搜「来自星星的你」→ 豆瓣详情 → 播放 → 线路面板出现「夸克网盘」；选它 → 转存+取链播放出画面（720P）。
   2. 线路切回豆瓣源或其他 TVBox 源正常；再切回夸克正常。
@@ -243,7 +256,8 @@ val episodePlan: List<EpisodeSlot>? = null
 | 转存重复/占空间 | 每次都要存进「来自：分享」 | `quark-saved.json` 按 shareId 去重；已转存直接复用到目录 |
 | 直链过期 | 夸克直链小时级，CDN 校验 Cookie/UA/Referer | 播放时现取；`quark:` 源解析缓存 TTL 调短；失败重取一次 |
 | 豆瓣集数与夸克集数不一致 | 如豆瓣标 20 集、网盘 43 条 | Episode 用夸克自己的 1..N；豆瓣选集按 number 对齐，对齐不到提示并落第 1 集 |
-| 上游合并冲突 | `PlaybackService`/`PlayerScreen` 有改动 | 新逻辑放新文件；`PlaybackService` 只加 provider 钩子与 quark 分派；字段带默认值；改动点写进 `MERGE-UPSTREAM.md` |
+| 自动模式被夸克抢播/偷偷转存 | 上游 `contest` 并行探测同组 Attempt | 用 `autoFallback` 把夸克从自动主组排除，只在失败兜底或手动选中时 resolve（3.4） |
+| 上游合并冲突 | `PlaybackService`/`PlayerScreen` 有改动；2026-12-21 同步 47a45e0 时仅 `PlayerScreen.changeQuality` 1 处冲突（已解：保留上游 `fromSource = null` + 我们的 bypass 分支） | 新逻辑放新文件；`PlaybackService` 只加 provider 钩子与 quark 分派；字段带默认值；改动点写进 `MERGE-UPSTREAM.md` |
 | 未登录/授权失效 | 扫码在设置里做 | 源不可用时静默返回空；resolve 时抛可读提示 |
 
 **待用户确认的点**：
@@ -272,3 +286,15 @@ val episodePlan: List<EpisodeSlot>? = null
 
 **复用（不改或微调）**
 - `QuarkShareKit`（saveShare/listFiles/resolvePlay）、`QuarkPlayPrepare`、`QuarkSavedLocator`、`QuarkEpisodeParser`、`QuarkPlaybackMapper`、`QuarkVideoFilter`、`WpzSouSearch`、`DetailQuarkPanel`（搜索逻辑）
+
+
+---
+
+## 八、上游同步记录
+
+- **2026-12-21 同步 `7788dev/PandaTv@47a45e0`（TV 1.2.11 / Panda 1.2.17）**，跨越 18 个上游提交、119 个文件。
+  - 与夸克直接相关的上游变化：选源重构（`lineKey`/`drpy`、`confirmPlayback`、「自动选择」行、手动线路按作品记住、`automatic` 参数）、DRPY JS 规则导入与线路保留（`DRPY_ACCESS_DENIED` / `DRPY_MISSING_DETAIL`）、标题搜索拼音/首字母索引、HLS 解码恢复重试、弹幕分轨。
+  - 合并方式：因 github.com git 端口不可达，用 `codeload.github.com` 拉取 `47a45e0` 压缩包，在本地按 `e1bd5cf` 父提交构造同步提交 `d171e36` 后 `git merge`；唯一冲突在 `PlayerScreen.changeQuality`（我们新增了 bypass 分支、上游把 `fromSource` 改成 `null`），已合并两者。
+  - 补充：压缩包导出忽略了被 `.gitignore` 命中的 `tv/app/src/main/assets/cacerts.pem`，已从上游 blob 恢复（`4b0b1cf`），哈希与上游一致。
+  - 验证：`:app:assembleDebug` 通过；`:app:testDebugUnitTest` 通过。
+  - 分支状态：`feature/pandatv-quark-bridge` → `1fe7906` + `4b0b1cf`；`feature/quark-as-source` 已合入（`a9d4b00` / `d90314e`），均未 push。

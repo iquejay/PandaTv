@@ -94,3 +94,15 @@ cd tv && ./gradlew assembleDebug
 只提交 A 类（新增文件）+ C 类（接线锚点），**不含 B 类本机适配**。
 C 类里 `PlayerScreen` 的 bypass 改动是主要功能，PR 时重点说明其设计
 （见 `DESIGN-A-bypass.md`）。
+
+---
+
+## 六、同步记录
+
+### 2026-12-21：同步上游 `47a45e0`（TV 1.2.11 / Panda 1.2.17）
+
+- 跨度：18 个上游提交、119 个文件；上游对选源做了重构（`Playback.lineKey/drpy`、`confirmPlayback`、线路面板「自动选择」+ `PlaySources.manual`、`resolve(..., automatic)`、`contest` 并行探测）、DRPY JS 规则导入、标题拼音/首字母索引、HLS 解码恢复重试。
+- 合并结果：唯一冲突在 `PlayerScreen.changeQuality`（上游改成 `fromSource = null`，我们这里有 bypass 分支），保留两者。
+- 同步方式：本机 git 协议连 github.com 超时，改用 `codeload.github.com` 下载 `47a45e0` 压缩包，按 `e1bd5cf` 为父在本地构造同步提交（`d171e36`）再 merge。压缩包导出忽略了 `.gitignore` 命中的 `tv/app/src/main/assets/cacerts.pem`，已单独恢复（`4b0b1cf`）。
+- 验证：`:app:assembleDebug`、`:app:testDebugUnitTest` 均通过。
+- 后续注意：`PlaybackService.choose` 的自动模式会**并行**跑同组 Attempt，新源（如夸克）若只靠 `priority` 排后面，仍可能被并发探测/抢播，需要显式分组（见 `DESIGN-夸克作为源.md` §3.4）。
