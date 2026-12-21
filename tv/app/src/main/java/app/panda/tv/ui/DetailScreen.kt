@@ -22,6 +22,8 @@ import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
+import app.panda.tv.tvbox.MediaHit
+import app.panda.tv.tvbox.QuarkEpisodeParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +33,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private const val LINE_AUTO = "auto"
+private const val LINE_QUARK = "quark"
 
 class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: android.os.Bundle? = null) : Screen(ctx, nav) {
     private var synopsisExpanded = saved?.getBoolean("expanded") ?: false
@@ -77,6 +82,25 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
     private var castTv: TextView? = null
     private var backdropView: ImageView? = null
 
+    // 线路选择 tab + 夸克资源区（本 fork 新增；独立状态，仅详情页内生效）
+    private var lineRow: LinearLayout? = null
+    private var quarkSection: LinearLayout? = null
+    private val lineTabs = LinkedHashMap<String, TextView>()
+    private var lineProbeTv: TextView? = null
+    private var siteLines: List<DetailSourceHub.SiteLine> = emptyList()
+    private var selectedLineKey = LINE_AUTO
+    private var linesProbed = false
+    private var lineProbeJob: Job? = null
+    private var quarkJob: Job? = null
+    private var quarkMatch: DetailSourceHub.DiskMatch? = null
+    private var quarkSearched = false
+    private var quarkSearching = false
+    private var quarkCards: List<MediaHit> = emptyList()
+    private var quarkSavingId: String? = null
+    private var quarkSavedIds = mutableSetOf<String>()
+    private var quarkLastSaved: app.panda.tv.tvbox.QuarkShareKit.QuarkFile? = null
+    private var quarkStatus: String? = null
+
     override val view: View get() = container
 
     init {
@@ -97,6 +121,8 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         destroyed = true
         loadJob?.cancel()
         availabilityJob?.cancel()
+        lineProbeJob?.cancel()
+        quarkJob?.cancel()
         scope.cancel()
     }
 
@@ -423,8 +449,50 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
             clipToPadding = false
             setPadding(0, Theme.dp(ctx, 24), 0, 0)
         }
+        // 线路选择 tab：选集正上方（默认只有「自动选源」；聚焦本行才懒探测站点；夸克网盘常驻末尾）
+        val lineSec = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(0, Theme.dp(ctx, 20), 0, 0)
+        }
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(m.pageH, 0, m.pageH, 0)
+        }
+        lineSec.addView(row)
+        lineRow = row
+        lineTabs.clear()
+        selectedLineKey = LINE_AUTO
+        linesProbed = false
+        lineProbeTv = null
+        page.addView(lineSec)
+        addLineTab(LINE_AUTO, "自动选源")
+        addLineTab(LINE_QUARK, "夸克网盘", badge = "云")
+
         episodeSection = epSec
         page.addView(epSec)
+
+        // 夸克资源区（选中「夸克网盘」tab 时替代选集区显示）
+        val quarkSec = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            clipChildren = true
+            clipToPadding = false
+            setPadding(0, Theme.dp(ctx, 14), 0, 0)
+        }
+        quarkSection = quarkSec
+        page.addView(quarkSec)
+        quarkMatch = null
+        quarkSearched = false
+        quarkSearching = false
+        quarkCards = emptyList()
+        quarkSavingId = null
+        quarkSavedIds = mutableSetOf()
+        quarkStatus = null
 
         val people: List<Credit> = item.people ?: item.cast?.map { Credit(it.name, it.role) } ?: emptyList()
         val peopleBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; clipChildren = true; clipToPadding = false }
@@ -449,6 +517,358 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
             if (pBtn.isShown && pendingFocus == null) {
                 pBtn.requestFocus()
                 scroll.scrollTo(0, 0)
+            }
+        }
+    }
+
+    // ==================== 线路选择 tab（选集上方） ====================
+    private fun linePill(key: String, name: String, badge: String? = null): TextView = TextView(ctx).apply {
+        Theme.applyTypeface(this)
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 12.5f))
+        maxLines = 1
+        isFocusable = true
+        isFocusableInTouchMode = true
+        isClickable = true
+        gravity = Gravity.CENTER
+        setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 5), Theme.dp(ctx, 14), Theme.dp(ctx, 5))
+        background = Theme.focusBox(ctx, Theme.INK_900, Theme.FILL_2, Theme.LINE, Theme.BAMBOO_400, radiusDp = 999)
+        Theme.focusScale(this, 1.035f)
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = Theme.dp(ctx, 10) }
+        tag = "detail-line:$key"
+        text = if (badge != null) "$name · $badge" else name
+        isSelected = key == selectedLineKey
+        setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_selected), intArrayOf()), intArrayOf(Theme.PAPER_50, Theme.BAMBOO_400, Theme.PAPER_70)))
+        setOnClickListener { selectLine(key) }
+        setOnFocusChangeListener { _, has -> if (has) probeLinesIfNeeded() }
+    }
+
+    private fun addLineTab(key: String, name: String, badge: String? = null) {
+        val row = lineRow ?: return
+        val tv = linePill(key, name, badge)
+        lineTabs[key] = tv
+        val quark = lineTabs[LINE_QUARK]
+        val at = if (quark != null && key != LINE_QUARK) row.indexOfChild(quark) else -1
+        if (at >= 0) row.addView(tv, at) else row.addView(tv)
+    }
+
+    /** 懒探测：只有遥控器焦点落到线路 tab 行才去搜各站点；只加有资源的站点，失败的不展示。 */
+    private fun probeLinesIfNeeded() {
+        val item = detailItem ?: return
+        if (linesProbed || lineProbeJob?.isActive == true) return
+        linesProbed = true
+        val row = lineRow ?: return
+        val probe = TextView(ctx).apply {
+            Theme.applyTypeface(this)
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 12f))
+            setTextColor(Theme.PAPER_52)
+            text = "正在探测可用线路…"
+            setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 5), Theme.dp(ctx, 6), Theme.dp(ctx, 5))
+            tag = "detail-line-probe"
+        }
+        lineProbeTv = probe
+        val quark = lineTabs[LINE_QUARK]
+        val at = if (quark != null) row.indexOfChild(quark) else -1
+        if (at >= 0) row.addView(probe, at) else row.addView(probe)
+        lineProbeJob = scope.launch {
+            val found = runCatching { DetailSourceHub.probeSites(nav.app.tvBox, item.title) }.getOrDefault(emptyList())
+            if (destroyed) return@launch
+            siteLines = found
+            lineProbeTv?.let { (it.parent as? ViewGroup)?.removeView(it) }
+            lineProbeTv = null
+            found.forEach { addLineTab("site:${it.site.key}", it.site.name) }
+            if (found.isEmpty()) nav.toast("没有探测到其他可用线路")
+        }
+    }
+
+    private fun selectLine(key: String) {
+        val item = detailItem ?: return
+        selectedLineKey = key
+        lineTabs.forEach { (k, v) -> v.isSelected = k == key }
+        val epSec = episodeSection
+        val qSec = quarkSection
+        when {
+            key == LINE_QUARK -> {
+                epSec?.visibility = View.GONE
+                qSec?.visibility = View.VISIBLE
+                openQuark(item)
+            }
+            key.startsWith("site:") -> {
+                qSec?.visibility = View.GONE
+                epSec?.visibility = View.VISIBLE
+                val line = siteLines.firstOrNull { it.site.key == key.removePrefix("site:") }
+                if (line != null) {
+                    nav.app.playback.preferSource(item.id, "tvbox:${line.site.key}")
+                    renderSiteEpisodes(item, line)
+                }
+            }
+            else -> {
+                qSec?.visibility = View.GONE
+                epSec?.visibility = View.VISIBLE
+                nav.app.playback.preferSource(item.id, null)
+                renderEpisodes(item)
+            }
+        }
+    }
+
+    /** 站点线路的选集：解析该站点结果的 playUrl，只换选集显示与首选源。 */
+    private fun renderSiteEpisodes(item: MediaItem, line: DetailSourceHub.SiteLine) {
+        val sec = episodeSection ?: return
+        sec.removeAllViews()
+        sec.visibility = View.VISIBLE
+        val eps = line.episodes
+        sec.addView(Theme.sectionHeader(ctx, "选集 · ${line.site.name} · ${eps.size} 集", m.pageH, Theme.dp(ctx, 8)))
+        if (eps.isEmpty()) {
+            sec.addView(Theme.label(ctx, "该线路暂无可播放剧集", sp = 13.5f, color = Theme.PAPER_70).apply {
+                setPadding(m.pageH, Theme.dp(ctx, 6), m.pageH, Theme.dp(ctx, 8))
+            })
+            return
+        }
+        val grid = Theme.horizontalGrid(ctx).apply { setItemSpacing(Theme.dp(ctx, 12)) }
+        grid.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+            override fun getItemCount(): Int = eps.size
+            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+                val tv = TextView(ctx).apply {
+                    Theme.applyTypeface(this)
+                    setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 13.5f))
+                    gravity = Gravity.CENTER
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    isClickable = true
+                    setPadding(Theme.dp(ctx, 16), Theme.dp(ctx, 7), Theme.dp(ctx, 16), Theme.dp(ctx, 7))
+                    background = Theme.focusBox(ctx, Theme.INK_900, Theme.FILL_2, Theme.LINE, Theme.BAMBOO_400, radiusDp = 8)
+                    Theme.focusScale(this, 1.05f)
+                }
+                return object : RecyclerView.ViewHolder(tv) {}
+            }
+
+            override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+                val tv = holder.itemView as TextView
+                tv.text = (position + 1).toString()
+                tv.setOnClickListener { nav.openPlayer(item.id, position + 1, null) }
+            }
+        }
+        sec.addView(grid)
+    }
+
+    // ==================== 夸克网盘资源区（搜索 + 转存并播放） ====================
+
+    private fun openQuark(item: MediaItem) {
+        if (quarkMatch != null) { renderQuark(item); return }
+        if (quarkJob?.isActive == true) { renderQuark(item); return }
+        quarkStatus = "正在读取我的网盘…"
+        renderQuark(item)
+        quarkJob = scope.launch {
+            val match = runCatching { DetailSourceHub.diskMatch(nav.app.tvBox.quarkShareKit, item.title) }.getOrNull()
+            if (destroyed) return@launch
+            quarkMatch = match?.takeIf { it.entries.isNotEmpty() }
+            quarkStatus = null
+            renderQuark(item)
+            // 网盘已有 → 默认不再搜索；没有才自动按剧名搜一次
+            if (quarkMatch == null && !quarkSearched && !quarkSearching) startQuarkSearch(item)
+        }
+    }
+
+    private fun startQuarkSearch(item: MediaItem) {
+        if (quarkSearching) return
+        quarkSearched = true
+        quarkSearching = true
+        quarkStatus = "正在按「${item.title}」搜索公开分享…"
+        renderQuark(item)
+        quarkJob = scope.launch {
+            val hits = runCatching { DetailSourceHub.searchShares(item.title) }.getOrDefault(emptyList())
+            if (destroyed) return@launch
+            quarkCards = hits
+            quarkSearching = false
+            quarkStatus = null
+            renderQuark(item)
+        }
+    }
+
+    private fun playQuarkEntry(item: MediaItem, entry: QuarkEpisodeParser.Entry) {
+        quarkStatus = "正在获取「${entry.label}」的播放地址…"
+        renderQuark(item)
+        scope.launch {
+            val playbacks = runCatching { DetailSourceHub.resolveEntry(nav.app.tvBox.quarkShareKit, entry) }.getOrDefault(emptyList())
+            if (destroyed) return@launch
+            if (playbacks.isEmpty()) {
+                quarkStatus = "取链失败：请检查网络或重新登录夸克"
+                renderQuark(item)
+                return@launch
+            }
+            quarkStatus = null
+            renderQuark(item)
+            nav.openPlayer(playbacks.first(), entry.file.name, playbacks)
+        }
+    }
+
+    private fun playSavedVideo(item: MediaItem, onDone: (Boolean) -> Unit = {}) {
+        val video = quarkLastSaved
+        if (video == null) { onDone(false); return }
+        scope.launch {
+            val playbacks = runCatching { DetailSourceHub.resolveFile(nav.app.tvBox.quarkShareKit, video) }.getOrDefault(emptyList())
+            if (destroyed) return@launch
+            onDone(playbacks.isNotEmpty())
+            if (playbacks.isNotEmpty()) nav.openPlayer(playbacks.first(), video.name, playbacks)
+        }
+    }
+
+    private fun startQuarkTransfer(item: MediaItem, hit: MediaHit) {
+        if (quarkSavingId != null) return
+        quarkSavingId = hit.id
+        quarkStatus = "转存中：解析分享链接 → 写入「我的网盘 / 来自:分享」…"
+        renderQuark(item)
+        scope.launch {
+            val kit = nav.app.tvBox.quarkShareKit
+            val out = runCatching { DetailSourceHub.transfer(kit, hit) }
+                .getOrElse { DetailSourceHub.TransferOutcome(false, it.message ?: "网络异常") }
+            if (destroyed) return@launch
+            quarkSavingId = null
+            if (!out.ok) {
+                quarkStatus = out.msg
+                renderQuark(item)
+                if (out.msg.contains("登录")) nav.toast("请先到云盘页扫码登录夸克网盘")
+                return@launch
+            }
+            quarkSavedIds.add(hit.id)
+            quarkLastSaved = out.firstVideo
+            runCatching { DetailSourceHub.diskMatch(kit, item.title) }.getOrNull()?.let { m -> if (m.entries.isNotEmpty()) quarkMatch = m }
+            quarkStatus = "已转存到「我的网盘 / 来自:分享」，正在起播第 1 集…"
+            renderQuark(item)
+            playSavedVideo(item) { ok ->
+                if (!destroyed) {
+                    quarkStatus = if (ok) null else "已转存成功；起播失败，可在上方「我的网盘」选集播放"
+                    renderQuark(item)
+                }
+                if (ok) nav.toast("已自动开始播放第 1 集")
+            }
+        }
+    }
+
+    private fun buildShareCard(item: MediaItem, hit: MediaHit): LinearLayout {
+        val saving = quarkSavingId == hit.id
+        val saved = hit.id in quarkSavedIds
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(m.pageH, Theme.dp(ctx, 4), m.pageH, Theme.dp(ctx, 4))
+        }
+        val col = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        col.addView(Theme.label(ctx, hit.title, sp = 13f, color = Theme.PAPER_100, bold = true, maxLines = 2))
+        val meta = listOfNotNull(
+            if (hit.is4K) "4K" else "HD",
+            hit.size.takeIf { it.isNotBlank() },
+            hit.updatedAt.take(10).takeIf { it.length >= 10 },
+            "链接可用",
+        ).joinToString(" · ")
+        col.addView(Theme.label(ctx, meta, sp = 11.5f, color = Theme.PAPER_52).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Theme.dp(ctx, 3) }
+        })
+        card.addView(col)
+        val action: View = when {
+            saved -> Theme.pillButton(ctx, "▶ 播放第 1 集", padH = 14, padV = 7, sp = 12.5f).apply {
+                setOnClickListener { playSavedVideo(item) { ok -> if (!ok) nav.toast("起播失败，可在上方「我的网盘」选集播放") } }
+            }
+            saving -> Theme.label(ctx, "转存中…", sp = 12.5f, color = Theme.PAPER_70)
+            quarkSavingId != null -> Theme.label(ctx, "等待中", sp = 12.5f, color = Theme.PAPER_52)
+            else -> Theme.pillButton(ctx, "▶ 转存并播放", primary = true, padH = 14, padV = 7, sp = 12.5f).apply {
+                setOnClickListener { startQuarkTransfer(item, hit) }
+            }
+        }
+        card.addView(action, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = Theme.dp(ctx, 14)
+        })
+        return card
+    }
+
+    private fun renderQuark(item: MediaItem) {
+        val sec = quarkSection ?: return
+        sec.removeAllViews()
+        val match = quarkMatch
+        val count = match?.entries?.size ?: 0
+        val headRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(m.pageH, 0, 0, 0)
+        }
+        val head = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        if (match != null) {
+            head.addView(Theme.sectionHeader(ctx, "我的网盘 · 匹配 $count 集", 0, 0))
+            head.addView(Theme.label(ctx, "直读播放，不用转存", sp = 11.5f, color = Theme.PAPER_52))
+        } else {
+            head.addView(Theme.sectionHeader(ctx, "我的网盘", 0, 0))
+            head.addView(Theme.label(ctx, "未匹配到本剧资源", sp = 11.5f, color = Theme.PAPER_52))
+        }
+        headRow.addView(head)
+        val more = linePill("more", "搜更多资源").apply {
+            tag = "detail-quark-more"
+            setOnFocusChangeListener(null)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = Theme.dp(ctx, 0) }
+            setOnClickListener { startQuarkSearch(item) }
+        }
+        headRow.addView(more)
+        sec.addView(headRow)
+
+        if (match != null) {
+            val entries = match.entries
+            val grid = Theme.horizontalGrid(ctx).apply { setItemSpacing(Theme.dp(ctx, 12)) }
+            grid.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+                override fun getItemCount(): Int = entries.size
+                override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+                    val tv = TextView(ctx).apply {
+                        Theme.applyTypeface(this)
+                        setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 12.5f))
+                        maxLines = 1
+                        gravity = Gravity.CENTER
+                        isFocusable = true
+                        isFocusableInTouchMode = true
+                        isClickable = true
+                        setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 6), Theme.dp(ctx, 12), Theme.dp(ctx, 6))
+                        background = Theme.focusBox(ctx, Theme.INK_900, Theme.FILL_2, Theme.LINE, Theme.BAMBOO_400, radiusDp = 8)
+                        Theme.focusScale(this, 1.05f)
+                    }
+                    return object : RecyclerView.ViewHolder(tv) {}
+                }
+
+                override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+                    val tv = holder.itemView as TextView
+                    tv.text = entries[position].label
+                    tv.setOnClickListener { playQuarkEntry(item, entries[position]) }
+                }
+            }
+            sec.addView(grid)
+        }
+
+        quarkStatus?.let { st ->
+            sec.addView(Theme.label(ctx, st, sp = 12f, color = Theme.PAPER_70, maxLines = 2).apply {
+                setPadding(m.pageH, Theme.dp(ctx, 8), m.pageH, 0)
+            })
+        }
+
+        if (quarkSearched) {
+            sec.addView(Theme.sectionHeader(ctx, "公开分享资源「${item.title}」", m.pageH, Theme.dp(ctx, 12)))
+            when {
+                quarkSearching -> sec.addView(Theme.label(ctx, "正在搜索公开分享…", sp = 12.5f, color = Theme.PAPER_70).apply {
+                    setPadding(m.pageH, Theme.dp(ctx, 4), m.pageH, 0)
+                })
+                quarkCards.isEmpty() -> sec.addView(Theme.label(ctx, "没有找到可用的公开分享资源", sp = 12.5f, color = Theme.PAPER_70).apply {
+                    setPadding(m.pageH, Theme.dp(ctx, 4), m.pageH, 0)
+                })
+                else -> {
+                    sec.addView(Theme.label(ctx, "共 ${quarkCards.size} 条可用 · 已过滤失效", sp = 11.5f, color = Theme.PAPER_52).apply {
+                        setPadding(m.pageH, Theme.dp(ctx, 2), m.pageH, 0)
+                    })
+                    quarkCards.forEach { hit -> sec.addView(buildShareCard(item, hit)) }
+                }
             }
         }
     }

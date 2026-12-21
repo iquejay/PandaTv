@@ -1073,6 +1073,12 @@ class PlaybackService(
 
     fun hasManualSelection(work: String): Boolean = synchronized(lock) { preferred.containsKey(work) }
 
+    /** 详情页线路 tab 指定优先源（"tvbox:<siteKey>"；null 清除），与播放页手选共用同一条偏好记录。 */
+    fun preferSource(work: String, source: String?) = synchronized(lock) {
+        preferLocked(work, source)
+        forgetPreparedLocked(work)
+    }
+
     suspend fun sources(item: MediaItem, episode: Int, hints: WorkHints = WorkHints(), complete: Boolean = false): PlaySources = withCurrentRoutes {
         val attempts = attempts(item, episode, hints, complete)
         val flags = attempts.groupBy { it.source.key }.mapValues { (_, values) -> values.map { it.line.name }.toSet() }
