@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21
 - 分支：在 `feature/quark-as-source` 起草；实施时按 Phase 切分支
-- 状态：待确认（先设计，未写代码）
+- 状态：部分拍板（§七 第 0 条已定：第三方源整理为独立清单文件、不预置进包、用户自行添加、失效可禁用/移除）；其余待确认，未写代码
 - 前置：`bf296a9` Phase 1 自研夸克插件 `csp_Quark` + 内置源接入
 - 调研：2026-12-21 对网上 4K/高清插件、直播源、影视源的公开调研（见 §九）
 
@@ -14,7 +14,7 @@
 
 | 想吸收的 | 说白了的现实 | 我们该做的 |
 |---|---|---|
-| 4K 影视源 / 采集站（小盒子 4K、欧歌、牛虎、饭太硬……） | 全是未授权采集站，寿命以周计，还有版权风险 | **不预置、不搬运**；只做「用户自行导入 + 我们把它管好」：源体检、健康排序、快速换源 |
+| 4K 影视源 / 采集站（小盒子 4K、欧歌、牛虎、饭太硬……） | 全是未授权采集站，寿命以周计，还有版权风险 | **不进包预置**，但**整理成独立的清单文件**（`resources/community/community-sources.json`）由用户自行添加；再配「源体检、健康排序、失效禁用/移除」把它管好 |
 | 4K 网盘源（`csp_MyQuark`/`csp_MyAli`/`csp_MyUc`、柒豪 4K） | 靠登录用户自己的网盘拿原画，质量最高、不依赖别人死活 | **这是真正能变成我们自己的**：把「我的网盘」从夸克扩到 UC / 阿里，再串上盘搜 → 转存 → 原画播放，就是自有的 4K 源闭环 |
 | 直播源（zbds IPTV4、Qingyxiong、Lightconer、DailyIPTV） | 社区每小时测活、有台标和 EPG | 吸收「测活 + 延迟排序 + 失效隐藏 + 定时刷新」这套治理，源由用户导入，我们不预置第三方清单 |
 | 插件/JAR（FongMi CatVodSpider、CatVodSpider-standalone） | 协议我们已兼容（`csp_*` + DEX） | 对齐 12 月新版协议、做兼容性回归；借鉴 zero-dependency HTTP 的几种抗干扰做法 |
@@ -22,7 +22,7 @@
 
 原则：
 
-1. **不预置任何第三方采集站 / 影视源 / 直播清单**到 APK 或默认配置（合规 + 必然失效，写进包的默认源坏了还会拖累口碑）。
+1. **不预置任何第三方采集站 / 影视源 / 直播清单**到 APK 或默认配置（合规 + 必然失效，写进包的默认源坏了还会拖累口碑）。第三方源只以**仓库内独立清单文件**（`resources/community/community-sources.json` + `README.md`，不进 assets、不进默认配置）形式维护，用户按需自行添加；每条带 `status`（`untried/enabled/disabled/dead`）与 `lastChecked` 由用户维护；失效后在 App 里禁用或移除，清单里改状态或删条目。
 2. 吸收的是**引擎、协议、治理、体验**，改造成我们自己的模块。
 3. 对第三方源的依赖必须可体检、可降级、可替换；任何源进不来不能拖死整个播放链路。
 4. 长期自有主线只有两条：**「我的网盘」+ 盘搜**（用户自己的 4K 原画），以及**可远程更新的官方线路清单**（`resources/drpy/official-routes.json` + remote manifest，只放我们自己维护或合法的源）。
@@ -85,7 +85,43 @@
 
 ## 四、吸收方案
 
-按优先级分 5 块，每块独立可交付。建议顺序：**§4.1 → §4.2 → §4.3 → §4.4 → §4.5 → §4.6**。
+按优先级分 6 块，每块独立可交付。建议顺序：**§4.1 → §4.2 → §4.3 → §4.4 → §4.5 → §4.6**；§4.0 是随 §4.1 一起做的前置约定。
+
+### 4.0 社区源清单：独立文件、用户自行添加、失效可禁用/移除（已拍板）
+
+**定位**：第三方源不预置进 APK / 默认配置，但"整理好放哪、怎么加、坏了怎么办"由我们给出。
+
+**清单文件（仓库内，非 assets）**
+- `resources/community/community-sources.json`：`entries[] = { id, name, category(vod-4k / vod / aggregator / plugin / live), url, file?, tags[], notes, status, lastChecked }`；当前 25 条（4K 专仓 5、综合单仓 6、聚合仓 6、插件 2、直播 6）。
+- `resources/community/README.md`：用法、状态含义（`untried/enabled/disabled/dead`）、提醒。
+- 不打包：`resources/` 不在 `assets/`，App 运行时不读取该文件；后续如需 App 内"社区清单"页，再单独做「从 URL 拉清单 → 逐条预览 → 手动勾选导入」，本期不做。
+
+**添加（用户单条/整仓导入）**
+- 影视：把清单里的 `url` 粘到「线路管理 → 导入配置」（现有 `TvBoxVodImport`）；单条站点走现有手动添加；站点记录 `catalogId`（来自清单 `id`，可空）便于回查清单。
+- 直播：把 `url` 粘到直播源管理（现有 `LiveSourceStore`）。
+- 导入时照常定点探测，但**不再把不可用站点直接丢掉**——保留并标 `DEAD`，由用户决定禁用/移除（与 §4.1 一致）。
+
+**失效处置（App 内，新增 `SourceOverrides` 持久化到 `tvbox-source-overrides.json`）**
+```kotlin
+data class SiteOverride(
+    val disabled: Boolean = false,       // 手动禁用 或 自动失效禁用
+    val disabledReason: String? = null,  // "manual" | "dead" | "removed"
+    val updatedAt: Long = 0,
+)
+```
+- **自动禁用**：连续 2 次体检为 `DEAD`（或播放失败 3 次且体检失败）→ 写入 `disabled=true, reason="dead"`，但不删除站点配置；`selectTvBoxSites` / `prioritizeSites` 直接排除。
+- **手动禁用/启用**：线路管理每行一个开关；禁用即不进搜索/候选，配置保留；启用清 `disabled` 并立即单站体检一次。
+- **移除**：从本地配置快照删掉该站，同时记 `reason="removed"` 墓碑，整仓更新/重新导入时不会自动复活；线路管理底部「已移除的源」可恢复或彻底清墓碑。
+- **不自动删除**、不自动重新授权插件；「已失效」区灰显显示原因、最后检查时间，给「重新检测 / 启用 / 移除」三个动作。
+- 与冷却的关系：`overrides` 是持久开关，`PlaybackService.failures` 仍是短期冷却；自动禁用只针对 `DEAD`，`SLOW` 只降权不禁用。
+
+**验收**
+- 从清单粘 1 个 4K 源 + 1 个直播源 → 正常导入可用；清单文件本身不出现在 APK 里（`unzip -l` 校验）。
+- 线路管理对某站「禁用」→ 搜片不再命中它；「启用」→ 恢复。
+- 模拟某站连续 2 次体检失败 → 自动标「已失效」且不再参与候选；手动「重新检测」成功后仍保持禁用直到点「启用」（不自动复活）。
+- 「移除」后整仓重新导入同一配置 → 该站保持移除状态（墓碑生效）；点「恢复」后回来。
+- 用户从清单删条目 / 改 `status=dead` 仅影响自己文件，App 无感。
+
 
 ### 4.1 源体检 SourceHealth（客户端「测活 + 排序」）
 
@@ -242,7 +278,7 @@ interface CloudProviderBackend {
 
 | 阶段 | 内容 | 改动面 | 验收 |
 |---|---|---|---|
-| **Phase 1** | §4.1 源体检 + §4.3 直播治理 | 新增 `SourceHealthStore.kt` / `LiveHealth.kt`；`TvBoxConfigScreen` / `LiveScreen` UI；`PlaybackService.prioritizeSites` 小改；`LiveSourceStore` 加 health | 40 站体检 10s 内出结果并影响排序；600 频道测活 60s 内完成、死链隐藏 |
+| **Phase 1** | §4.0 社区源清单（文件已建）+ 禁用/移除 + §4.1 源体检 + §4.3 直播治理 | 新增 `SourceHealthStore.kt` / `SourceOverrides.kt` / `LiveHealth.kt`；`TvBoxConfigScreen` / `LiveScreen` UI；`PlaybackService` 读 overrides + `prioritizeSites` 小改；`TvBoxVodImport` 保留 DEAD 站；`LiveSourceStore` 加 health | 40 站体检 10s 内出结果并影响排序；600 频道测活 60s 内完成、死链隐藏；禁用/移除/墓碑按 §4.0 验收 |
 | **Phase 2** | §4.2 我的网盘：UC → 阿里（评估） | 新增 `cloud/` 抽象与 `UcBackend`；`MyQuarkScreen` 泛化；`PanSouSearch` 多 provider；插件 `ext.provider` | UC「登录→浏览→转存→直链→选集」全通；夸克不回归 |
 | **Phase 3** | §4.4 抗干扰 HTTP + §4.5 4K 偏好/降级/清理 | 新增 `net/ResilientHttp.kt`、插件侧精简版；`PlaybackService` 权重；`quark-spider` 清理与降级 | 故障注入自动切换；原画 403 自动转码；转存超限自动清理 |
 | **Phase 4** | §4.6 插件兼容性回归 | `Spider` 兼容层小补；测试桩 | 六个入口 + `parsePlayPayload` 全绿 |
@@ -267,6 +303,8 @@ interface CloudProviderBackend {
 
 ## 七、待确认（拍板后开 Phase 1）
 
+0. ~~第三方源怎么放~~ **已拍板（2026-12-21）**：不进包预置；整理成仓库内独立文件 `resources/community/community-sources.json`（+ `README.md`），用户自行添加；失效时 App 内可禁用/移除（§4.0）。
+
 1. **源体检触发**：导入后自动体检一次 + 手动按钮？（推荐：是）还是只手动？
 2. **我的网盘扩展顺序**：先 UC 后阿里？（推荐：是；115/百度按调研结论不做）
 3. **直播测活频率**：只手动「更新并检测」，还是默认每日一次（仅 WiFi）？（推荐：默认手动 + 可选每日）
@@ -278,8 +316,9 @@ interface CloudProviderBackend {
 
 ## 八、涉及文件清单（预估）
 
-**新增（预计）**
-- `tv/app/src/main/java/app/panda/tv/tvbox/SourceHealthStore.kt`
+**新增（已建 / 预计）**
+- `resources/community/community-sources.json`、`resources/community/README.md`（已建，不进 APK）
+- `tv/app/src/main/java/app/panda/tv/tvbox/SourceHealthStore.kt`、`tvbox/SourceOverrides.kt`（Phase 1）
 - `tv/app/src/main/java/app/panda/tv/tvbox/SourceHealthProbe.kt`
 - `tv/app/src/main/java/app/panda/tv/tvbox/LiveHealth.kt`
 - `tv/app/src/main/java/app/panda/tv/tvbox/cloud/CloudProviderBackend.kt`（+ `UcBackend.kt` 等，Phase 2）
@@ -287,7 +326,8 @@ interface CloudProviderBackend {
 - `tv/quark-spider/.../ResilientHttp.kt`、`cloud/UcClient.kt`（Phase 2/3）
 
 **修改（尽量小锚点，逐条记 `MERGE-UPSTREAM.md`）**
-- `playback/PlaybackService.kt`：`prioritizeSites` 读 health；候选权重（Phase 3）
+- `playback/PlaybackService.kt`：`prioritizeSites` 读 health；`selectTvBoxSites` / `candidates` 排除 `overrides.disabled`；候选权重（Phase 3）
+- `tvbox/TvBoxVodImport.kt`、`TvBoxConfigScreen.kt`：导入保留 DEAD 站；线路管理开关/移除/已移除恢复
 - `tvbox/TvBoxConfigScreen.kt`：体检按钮 / 状态点 / 汇总
 - `tvbox/LiveSourceStore.kt`、`ui/LiveScreen.kt`、`ui/ProgrammePanel.kt`：健康字段、失效隐藏
 - `ui/MyQuarkScreen.kt`、`CloudDriveScreen.kt`：多网盘入口（Phase 2）
