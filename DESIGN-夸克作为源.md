@@ -112,6 +112,21 @@ PlayerScreen ──► PlaybackService.resolve(item, episode, ...)
 - facat.json 里的 `PanMarket/米搜/盘搜` 等网盘站只是「搜分享」，播放要跳网盘 App，且依赖猫影视 DEX 蜘蛛；**它们照旧走 TVBox 通道，不参与我们的夸克播放**。
 - 在源管理里的呈现：和外部站点一样的开关/排序项（内置源置顶，可关）。用户想关掉夸克源时一键关闭，搜索/线路就不再出现。
 
+### 3.1.1 为什么执行层必须是原生，而不是配置（`csp_*` / drpy）
+
+PandaTv 已支持两类「配置源」：`type=3 + api=csp_xxx`（外部 DEX/JAR，`TvBoxSpiderRuntime` + 插件进程）和 drpy JS 规则（QuickJS 沙箱，`TvBoxJsRuntime`）；`CloudDriveStore` 也会把夸克 Cookie 同步成 `quark_cookie.txt` / `.quark` / `TV/cloud_drives.json` 给 spider 读。所以「搜分享 → 转存 → 取链」这一层，理论上配置 + 现成 spider 做得出来（TVBox 生态确有 `csp_Quark` 类）。但要做成**我们这边可用的源**，下面几件事配置做不到或不可控：
+
+| 需求 | 配置（csp_ / drpy） | 原生（本设计） |
+|---|---|---|
+| 取链响应头合并 | ✗ 取链 `POST /file/v2/play` 的响应头 `Set-Cookie: Video-Auth=…` 与轮换的 `__puus` 必须合并回 Cookie，并作为**播放请求头**发给 CDN，否则 412 黑屏。配置产物基本是 URL 字符串；要靠 spider 的私有约定（`url\|Cookie=…`）拼，`PlaybackService` 解析链不保证透传；drpy 沙箱拿不到响应头做级联合并 | ✓ OkHttp 拦截器取头 + `Playback.headers` 直传 ExoPlayer |
+| 凭证与直链时效 | ✗ 配置是静态 JSON，Cookie 写死在 `ext`/文件；`__puus` 会轮换、直链小时级过期，spider 不刷新，只能重新抓包改配置 | ✓ 扫码登录存 `CloudDriveStore`，切集/重试时现取直链，失败自动重取 |
+| 综艺分组与选集 | △ JS 里能重写解析，但 `QuarkEpisodeParser` 的连集/「第N期上·下·加更·还有加更·先导片」排序是从真实文件名磨出来的；播放器选集的「正片 / 加更·先导」Tab 依赖 `Playback.episodePlan`，配置碰不到 | ✓ 解析、`episodePlan`、Tab、下一集同组都在原生模型里 |
+| 剧集展开与历史 | ✗ spider 只返回地址列表；「一集」等于一条地址，历史绑不到豆瓣条目 id，按集续播/历史页/继续观看都落不了地 | ✓ 由 `PlaybackService` 的 `Line/Episode` 统一展开，历史用条目 id |
+| 状态与引导 | ✗ 只有成功/异常；未登录、转存中、已转存、搜不到都无法给 UI 提示 | ✓ 面板可显示状态并给「扫码登录 / 去网盘搜片 / 去我的夸克」按钮 |
+| 安全与维护 | ✗ `csp_` 是外部 JAR 进 `DexClassLoader`，drpy 是外部 JS；把网盘 Cookie 交给第三方代码，且依赖别人维护的 spider 与 `facat.json` 一起漂 | ✓ 代码在仓库内，可控可测；新增文件为主，和上游冲突低 |
+
+**结论**：原生指**执行层**；在源管理/线路面板/搜索聚合的视角里，它仍是一个普通的 `key=quark` 内置源（可开关、可调优先级、可在线路面板选中）。若以后想「配置化」，做的是**配置驱动 + 原生内核**（开关/排序/是否优先写进配置），而不是把转存取链交给配置 spider。
+
 ### 3.2 搜索阶段不落盘（只搜、不转存）
 
 `QuarkShareKit` 现有 `saveShare()` 内部已经调了 `share/sharepage/detail` 拿文件列表。把它拆出一个**只读**方法：
@@ -210,6 +225,7 @@ val episodePlan: List<EpisodeSlot>? = null
 - 不动 `facat.json`，不往里加夸克站点。它是猫影视格式：`sites[].type=3 + api=csp_xxx` 走 DEX 蜘蛛（`TvBoxSpiderRuntime`），和我们的 native 夸克源是两套东西。
 - 用户看到的「源」列表里，夸克内置源和 facat 的站点都叫「源」，都在线路面板可选，但实现上一个是 native provider、一个是 spider site。
 - 若以后想支持「TVBox 配置里声明一个网盘源」，可以再抽象一层 provider 配置；本轮不做。
+- 为什么不用配置 spider 代替原生：见 §3.1.1。核心是取链时响应头 Cookie 合并、凭证轮换/直链过期、`episodePlan` 选集 Tab 和历史绑定，这四项配置层都接不住；配置只能做到「手填 Cookie + 搜到就转存 + 返回一条地址」的最小可播。
 
 ---
 
