@@ -108,9 +108,8 @@ PlayerScreen ──► PlaybackService.resolve(item, episode, ...)
 - **插件本体**：新增独立 Gradle 模块（建议 `tv/quark-spider/`，纯 Kotlin + OkHttp），实现 `com.github.catvod.crawler.Spider` 的 `init / searchContent / detailContent / playerContent`，编译打包成 `classes.dex` 放进 `quark-spider.jar`（沿用冷启动猫影视 spider 约定）。
 - **复用的现有逻辑**：`QuarkShareKit`（`search` / `inspectShare` / `saveShare` / `listFiles` / `resolvePlay`）、`QuarkEpisodeParser`、`QuarkPlayPrepare`、`QuarkPlaybackMapper`、`QuarkSavedLocator`。插件内不建议直接依赖 App 的 `app.panda.tv.*` 类（DexClassLoader 的 classloader 不同），应把可复用部分抽成一个纯 Kotlin 共享模块（`:quark-core`，或插件模块内整合），App 与插件各自编译引用。
 - **宿主注册**：不写进 `facat.json`，作为内置路线/内置站点注入自定义源列表（键 `quark`，名称「夸克网盘」），可开关、可调优先级。开关与优先级记在应用自己的源管理里。
-- **JAR 来源**（二选一，待确认，见 §6）：
-  - **A. 托管 URL + md5**：像普通 TVBox 自定义源一样，用 `jar` 地址 + `spiderMd5` 下载缓存；放到我们自己的 release 或任意静态地址。首次加载会走一次 JAR 审批（含「共享云盘凭证」授权，见下）。
-  - **B. 随 App 内置**：把 `quark-spider.jar` 打进 assets，需给 `TvBoxSpiderRuntime` 加一个很小的「本地/内置 JAR」入口（`SpiderJarSpec` 目前只认 URL）。优点是不用联网、不用审批；缺点是碰上游文件（改动很小）。
+- **JAR 来源（已定：B，随 App 内置）**：把 `quark-spider.jar` 打进 assets（`asset://quark-spider.jar`），给 `TvBoxSpiderRuntime` / `SpiderJarTrust` 加一个很小的「内置 JAR」入口：按 sha256 从 assets 解出到 `tvbox-jars/`，视同已批准且 `shareCloud=true`（免审批弹窗、免联网、免 MD5 校验）。改动点记入 `MERGE-UPSTREAM.md`。
+  - 不采用 A（托管 URL + 首次审批）：需要联网下载 + 用户在线路页点确认；功能相同但体验差。
 - **凭证注入**：扫码登录仍是 App 的 `CloudDriveStore`；本项目已有 `PanConfigCloud` 绑定（`quarkCookie` / `setQuarkCookie` / `clearQuarkCookie`）与 `shareCloud` 机制（审批通过后把云端凭证同步给插件、并给插件进程私有文件）。我们的插件在 `ext`/`pan` 声明自己消费 `quarkCookie`，即可免手填 Cookie。
 - **插件返回值约定**：
   - `searchContent`：`vod_id` = 分享 ID（或 `shareId#pwd`）；`vod_name` 清洗掉画质/更新字样便于与豆瓣匹配；
@@ -153,10 +152,10 @@ playerContent(flag, id):
 ### 3.4 线路面板与选源策略（对齐上游）
 
 - 夸克是自定义 TVBox 源之一，`sourceKey = "tvbox:quark"`，`lineKey = "tvbox:quark:<线路名>"`；`winner.complete` 自动补 `lineKey`，首帧后 `confirmPlayback` 记住它，下一集/重试/连播沿用。
-- **默认不抢其他源**：自动模式下 `contest(...)` 会并行探测同组 Attempt，若夸克也在自动组里，会在后台触发转存+取链甚至抢播。给内置的 quark 站点打 `autoFallback` 标记，`PlaybackService.choose` 里：
-  - 自动模式：主分组排除 `autoFallback`，只在其他源全部失败后的兜底阶段才尝试；
-  - 手动模式（线路面板选「夸克网盘」，`from` 命中夸克）：直接探测夸克。
-- 设置里可加开关「优先使用夸克网盘」（默认关）：打开后不进 `autoFallback`，按普通源优先级参与自动排序。
+- **仅手动可选，不参与自动（已拍板）**：`TvBoxSite.manualOnly = true`。自动模式下 `selectTvBoxSites` 排除 `manualOnly` 站点——既不搜夸克分享、不 `inspectShare`、更不会 `contest` 并行探测或偷偷转存；也**没有**"自动失败后兜底夸克"这一步。
+  - 线路面板：`sources()` 在登录夸克后追加固定选项「夸克网盘」（`sourceKey = "tvbox:quark"`），不需要预先搜索即可展示。
+  - 手动选中（面板点「夸克网盘」，`from` 命中夸克）：`candidates(..., from)` 只放行 `manualOnly` 站点并只搜夸克 → 解析/转存/取链/播放；上游 `preferred[item.id] = from`（手动选择按作品记住）+ 首帧后 `confirmPlayback` 记住它，下一集/重试/连播沿用（`attempts(from = asked)` 继续只放行夸克）。
+  - 切回其他源：面板里选别的源即走 `preferred` 覆盖；自动模式不会自己切回夸克。
 - 集数对齐：`Episode.number` 用夸克自己的 1..N；豆瓣条目集数不同时，线路切换按数字对齐（对齐不到停第 1 集并提示），沿用现有 `PlaybackMatchers` 逻辑。
 - 失败态：手动选了夸克但失败，显示上游 `MANUAL_LINE_FAILED` + 夸克的可读原因。
 
@@ -179,7 +178,7 @@ playerContent(flag, id):
 |---|---|
 | 顶栏「网盘搜片」 | 保留（网盘资源是独立场景）；点结果优先走「匹配豆瓣条目 → 详情 → 夸克线路」，匹配不到才 bypass |
 | 顶栏「我的夸克」 | 保留为文件/转存管理；点视频同上去匹配 |
-| 详情页「网盘源」按钮 | Phase 1 保留为快捷入口；Phase 2 起改为「直达标题」或删掉（线路面板里就有夸克） |
+| 详情页「网盘源」按钮 | **已删除**（`7bba249`）；夸克只在播放器线路面板里手动选 |
 | `PlayerScreen` bypass 分支 | Phase 3 删除 |
 | `db-<hash>` 替身 MediaItem | 仅「匹配不到豆瓣条目」时兜底 |
 
@@ -217,20 +216,20 @@ playerContent(flag, id):
 
 - 新增 `:quark-spider`（或等价目录）模块 + `csp_Quark`（searchContent / detailContent / playerContent）。
 - 新增 `QuarkShareKit.inspectShare()`（只读）；插件内复用解析/取链/转存/定位逻辑。
-- 宿主：注册内置自定义源 `quark`（JAR 来源二选一）、凭证注入（确认 `quarkCookie` 能力声明与 `shareCloud`）、`autoFallback` 标记、`tvbox:quark` 放宽 play 超时。
+- 宿主：内置 JAR（`asset://quark-spider.jar`，视同已批准 + `shareCloud`）、注册内置源 `quark`（`manualOnly`）、凭证注入（`SpiderContext.syncCloud` 写 `.quark` / `${packageName}_preferences`）、`PlaybackService` 仅在手动选中夸克时搜它并放宽 play 超时。
 - 验收（真机）：
-  1. 搜「来自星星的你」→ 豆瓣详情 → 播放 → 线路面板出现「夸克网盘」；选它 → 转存+取链播放出画面（720P）。
-  2. 线路切回豆瓣源 / 其他 TVBox 源正常；再切回夸克正常。
+  1. 搜「来自星星的你」→ 豆瓣详情 → 播放（自动源，不搜夸克、不转存）→ 线路面板出现「夸克网盘」手动项；选它 → 转存+取链播放出画面（720P）。
+  2. 线路切回豆瓣源 / 其他 TVBox 源正常；再切回夸克正常；去别的片再回来，记住之前选的夸克线路（按作品记住）。
   3. 选集 1..N 标签正确（普通剧集）；下一集出画面；退出重进同一集续播命中。
   4. 历史页出现该片、显示集数/进度；首页继续观看能点回。
-  5. 未登录夸克时：自动模式不因夸克卡住/不偷偷转存；手动选夸克给出扫码提示；其他源不受影响。
+  5. 未登录夸克时：自动模式不因夸克卡住/不偷偷转存；线路面板不显示（或置灰）夸克项，手动选夸克给出扫码提示；其他源不受影响。
   6. 单视频 / 《我的夸克》回归正常；无 FATAL。
 
 ### Phase 2：搜索融合 + 入口归位
 
 - 搜片页结果里加夸克分组/角标（按需加载，不阻塞豆瓣主结果）。
 - 「我的夸克 / 网盘搜片」点播 → 匹配豆瓣条目 → 详情 → 夸克线路；匹配不到才 bypass。
-- 详情页「网盘源」按钮改为快捷入口或移除。
+- （详情页「网盘源」按钮已在决策后直接删除。）
 
 ### Phase 3：删 bypass
 
@@ -248,37 +247,37 @@ playerContent(flag, id):
 
 | 风险 | 说明 | 应对 |
 |---|---|---|
-| JAR 分发与首次审批 | 自定义源加载 JAR 目前只认 URL（`SpiderJarSpec(url, md5)`），且要过 `SpiderJarTrust` 审批（共享云盘凭证） | 托管 URL+md5（简单，需联网/审批）或内置 assets 小改运行时（免审批）。见待确认 4 |
+| JAR 分发与首次审批 | 自定义源加载 JAR 目前只认 URL（`SpiderJarSpec(url, md5)`），且要过 `SpiderJarTrust` 审批（共享云盘凭证） | **已定 B**：内置 assets（`asset://quark-spider.jar`）+ 小改运行时/信任层，视同已批准 + `shareCloud` |
 | play 超时 | 宿主 `customRoutes.play` 15s；转存轮询最长 18s | 缩短轮询 + 对 `tvbox:quark` 放宽到 30s / 超时自动重试一次 |
 | 插件进程隔离 | 插件跑在独立进程/ClassLoader，不能直接用 App 类；缓存/凭证要落文件或由宿主传 | 抽出纯 Kotlin 共享模块；缓存路径通过 `ext`/宿主传入；凭证走 PanConfigCloud |
 | 标题匹配 | 分享标题带 4K/更新至/全xx集 等噪音 | 清洗 + 现有匹配规则；命中不到再由用户在线路里手动选 |
 | 分享探测成本 | 每个候选要 `inspectShare` | 只取 top 1–2、缓存 10 分钟、快速超时放弃 |
 | 转存重复/占空间 | 每次都要存进「来自：分享」 | 按 shareId 去重缓存，已转存直接复用 |
 | 直链过期 | 小时级，CDN 校验 Cookie/UA/Referer | `playerContent` 现取；短缓存 1–2 分钟；失败重取一次 |
-| 自动模式被夸克抢播/偷偷转存 | `contest` 并行探测 | `autoFallback` 排除主组，只在兜底或手动选中时 resolve |
+| 自动模式被夸克抢播/偷偷转存 | `contest` 并行探测 | `manualOnly`：自动模式完全不搜/不探测夸克，只在线路面板手动选中时 resolve |
 | 豆瓣集数与夸克集数不一致 | 豆瓣 20 集 vs 网盘 43 条 | Episode 用夸克 1..N，按数字对齐 |
-| 上游合并冲突 | 自研插件方案下 `PlaybackService` 改动很少（`autoFallback` + 超时），主要是注册点与 `PlayerScreen` bypass（Phase 3 删） | 改动点全部记进 `MERGE-UPSTREAM.md`；插件独立模块不进上游文件 |
+| 上游合并冲突 | 自研插件方案下 `PlaybackService` 改动收敛为 `manualOnly` 放行、`from` 透传、超时与面板手动项，主要是注册点与 `PlayerScreen` bypass（Phase 3 删） | 改动点全部记进 `MERGE-UPSTREAM.md`；插件独立模块不进上游文件 |
 
-**待用户确认的点**：
+**已拍板（2026-12-21）**：
 
-1. 默认策略：夸克只做「手动可选 + 自动仅兜底」，再加设置开关「优先用夸克」（默认关）——可以吗？
-2. 「我的夸克 / 网盘搜片」点播：接受「先匹配豆瓣条目 → 详情 → 夸克线路，匹配不到才 bypass」？
-3. 详情页「网盘源」按钮：保留为快捷入口，还是 Phase 2 删掉？
-4. 插件 JAR 的分发：**A. 托管 URL + 首次审批**，还是 **B. 打进 App（assets）+ 小改加载器免审批**？（我倾向 B，体验最好）
+1. 默认策略：**手动可选、选了后记住**——夸克不进自动模式（也不做自动兜底）；线路面板手动选「夸克网盘」后按作品记住。
+2. 「我的夸克 / 网盘搜片」点播：接受「先按片名/目录名匹配豆瓣条目 → 进详情 → 夸克线路；匹配不到才 bypass」。bypass = 现有的直连播放分支（`PlayerScreen(playback=…)`，见 `DESIGN-A-bypass.md`），跳过豆瓣条目直接放夸克直链，会在 Phase 3 删除。
+3. 详情页「网盘源」按钮：**删掉**（已完成 `7bba249`）。
+4. JAR 分发：**B. 打进 App assets**，小改加载器/信任层免审批。
 
 ---
 
 ## 七、涉及文件清单
 
 **新增**
-- `tv/quark-spider/`（独立模块）— `csp_Quark`：`searchContent / detailContent / playerContent`，打包 `quark-spider.jar`
-- 共享纯 Kotlin 逻辑（抽自现有，或插件内整合）：`QuarkShareKit`（含新增 `inspectShare`）、`QuarkEpisodeParser`、`QuarkPlayPrepare`、`QuarkPlaybackMapper`、`QuarkSavedLocator`、`QuarkVideoFilter`（仅 App 我的夸克用）
+- `tv/quark-spider/`（独立 Gradle 模块，Android library → d8 出 `classes.dex` → `quark-spider.jar` 进 App assets）— `com.github.catvod.spider.Quark`：`init / searchContent / detailContent / playerContent`；自带纯 Kotlin 夸克 API 客户端（OkHttp 同步 + org.json，不依赖 `app.panda.tv.*`）、`inspectShare` 只读探测、转存去重缓存（`context.filesDir/quark-saved.json`）、直链短缓存。
+- 既有 `QuarkShareKit` / `QuarkEpisodeParser` / `QuarkSavedLocator` 继续服务「我的夸克」；插件不直接依赖它们（DexClassLoader 进程内不依赖 App 实现，避免 R8 影响）。共享逻辑如需收敛，后续抽 `:quark-core`。
 
 **宿主改动（尽量少）**
-- 内置源注册：把 `quark` 加到自定义源列表（`TvBoxStore` / 源管理，带 `autoFallback` 标记）
-- `PlaybackService.kt`：`choose` 支持 `autoFallback` 分组；`tvbox:quark` play 超时放宽（±几行）
-- 凭证：确认 `PanConfigCloud` 的 `quarkCookie` 能注入我们的插件（已有机制，可能只需 `ext` 声明）
-- 若选方案 B：`TvBoxSpiderRuntime` 支持内置/本地 JAR（小改）
+- 内置 JAR：`SpiderJarTrust` / `TvBoxSpiderRuntime` 识别 `asset://` → 解到 `tvbox-jars/<sha256>.jar`，视同已批准 + `shareCloud=true`
+- 内置源注册：`TvBoxManager.loadActiveConfigBlocking` 把 `TvBoxSite(quark, manualOnly=true)` 并入首个配置
+- `PlaybackService.kt`：`manualOnly` 站点自动排除、`sources()` 面板手动项、`from` 透传到 `candidates/searchCandidates/searchCustomRouteCandidates`、`tvbox:quark` play 超时放宽（30s）
+- 凭证：沿用 `SpiderContext.syncCloud`（`.quark` 文件 + `${packageName}_preferences` 的 `.quark` / `quark` 键 + `TV/cloud_drives.json`）
 - `PlayerScreen.kt`：Phase 3 删 bypass；综艺 Tab 暂留
 - `MERGE-UPSTREAM.md`：记录改动点
 
