@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21
 - 分支：在 `feature/quark-as-source` 起草；实施时按 Phase 切分支
-- 状态：§七 已全部拍板（2026-12-21 按推荐项）；**Phase 1（§4.0 / §4.1 / §4.3）已实现，`:app:assembleDebug` 通过、全量 328 单测通过，模拟器与小米电视真机均已验收**（见 §10.4）；Phase 2–4 未开工
+- 状态：§七 已全部拍板（2026-12-21 按推荐项）；**Phase 1（§4.0 / §4.1 / §4.3）已实现，`:app:assembleDebug` 通过、全量 328 单测通过；源治理/源体检/直播测活已在模拟器与小米电视真机验证**（见 §10.4）。**夸克源端到端未通过**：真机仅验证到「线路面板出现夸克网盘 + 插件进程启动 + 搜分享/详情聚合」，取链失败后回退，未出夸克画面（需有效分享资源才能验收）。Phase 2–4 未开工
 - 前置：`bf296a9` Phase 1 自研夸克插件 `csp_Quark` + 内置源接入
 - 调研：2026-12-21 对网上 4K/高清插件、直播源、影视源的公开调研（见 §九）
 
@@ -394,7 +394,9 @@ interface CloudProviderBackend {
 - **真机实测（小米电视 MiTV-MFTR0 / Android 14，versionName 1.2.11，2026-12-21 晚）**：
   - 电视已登录真实夸克账号（`cloud-drives.json` 有 `accounts.quark.credential`），连电视走 `adb-relay.py 192.168.31.154 15555`（adb 直连电视 IP 会 No route to host）。备份现有包到工作区 `pandatv-backup-before-sourcegovernance.apk` 后安装最新 debug，启动无 FATAL。
   - 首页 → 云初令详情 → 继续播放：自动源（爱看/4K极速）出画面；ENTER 显 OSD → 线路面板滚动到底，**末尾出现「夸克网盘」手动项**（真实登录后才有）。
-  - 选中夸克网盘：`ActivityManager` 真实启动 `app.panda.tv:tvbox_plugins`（`TvBoxPluginService`）；日志 `detail(quark, id=res:es.dGc6...) -> name=S01E01 4K HDR 60fps playFrom=quark`——`searchContent` / `detailContent` 真机跑通并解析出 4K HDR 剧集。
-  - 随后 `PandaQuarkSpider: detail failed: 分享内没有可播放的视频` / `该资源分享已失效`（公开分享失效），`playerContent` 取链未产出直链 → App 自动回退「光速资源」继续播放，无崩溃无卡死。**结论：夸克源作为手动线路的核心链路（线路面板入口 → 插件进程 → 搜公开分享 → 详情聚合）在真机完整验证；取链/转存/出画面这一段受限于公开分享有效性，非代码问题，需账号内有有效分享资源才能端到端验收。**
+  - 选中夸克网盘：`ActivityManager` 真实启动 `app.panda.tv:tvbox_plugins`（`TvBoxPluginService`）；日志出现 `detail(quark, id=res:es.dGc6...) -> name=S01E01 4K HDR 60fps playFrom=quark`，说明 `detailContent` 返回了解析出的剧集条目。
+  - 随后 `PandaQuarkSpider: detail failed: 分享内没有可播放的视频` / `该资源分享已失效`（公开分享失效），`playerContent` 取链未产出直链 → App 自动回退「光速资源」继续播放，无崩溃无卡死。
+  - **结论（如实）：夸克源端到端未通过，未出夸克画面。** 已验证的只有「线路面板出现夸克网盘 + 插件进程启动 + 日志显示 detailContent 返回剧集条目」；取链阶段失败，最终线路仍是「光速资源」。要完成端到端验收，需要夸克账号内存在有效的公开分享资源（当前搜到的分享均已失效）。
+  - **证据分级（避免误读）**：截图仅 4 张，存于工作区 `tv-verify/`，**只证明 UI 层面**——① 线路面板末尾有「夸克网盘」；② 该项可高亮待选；③ 选中后线路仍显示「光速资源」；④ 回到播放界面仍是「光速资源」。截图**没有**任何一张显示夸克源出画面（恰恰相反，显示的是回退）。而「插件进程启动 / detailContent 返回剧集 / 分享失效」这三条**只有 logcat 文本日志，没有截图佐证**。`00:26` 用户追问后已按此口径纠正此前"核心链路跑通/完成"的夸大表述。
   - 注意：app 内既有 `state/SourceHealthStore.kt` 写 `files/source-health-v1.json`（全局衰减统计），与 Phase 1 新增 `tvbox/TvBoxHealthStore.kt` 的 `tvbox-source-health.json` 是两套，勿混淆。
 - 未做：导入线路后的自动体检实测、「体检全部」批量实测（夸克插件用测试凭证会等到 30s 超时）、`prioritizeSites` 排序与 `LiveScreen` 隐藏失效频道在真机的观感、夸克取链端到端（需有效分享资源）。验收项见 §4.0 / §4.1 / §4.3「验收」。
