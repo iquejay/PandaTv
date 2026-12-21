@@ -141,3 +141,30 @@ C 类里 `PlayerScreen` 的 bypass 改动是主要功能，PR 时重点说明其
 - 模拟器实测：启动 → 设置 → 线路与直播 / 手机管理二维码（`http://10.0.2.15:9979/`）→ 自动源播放正常；注入测试夸克凭证后线路面板出现「夸克网盘」手动项，选中后日志确认走 `tvbox:quark` → 插件进程执行 `searchContent`/`detailContent`。
 - 未验证：转存 → 定位 → 取链 → 出画面（需真实夸克登录态；测试凭证只能走到 `detailContent`）。真机开机后按 `DESIGN-夸克作为源.md` §5 继续。
 - 回退：三处都是局部常量/请求体改动，可单独回退。
+
+---
+
+## 九、Phase 1 源治理改动点（§4.0 禁用/移除 + §4.1 源体检 + §4.3 直播治理，2026-12-21）
+
+> 新增逻辑集中在独立文件；上游文件只加小锚点，逐条记在这里。设计见 `DESIGN-源生态吸收.md` §十。
+
+**纯新增（零冲突）**
+- `tvbox/SourceOverrides.kt`、`tvbox/TvBoxHealthStore.kt`、`tvbox/TvBoxHealthProbe.kt`、`tvbox/LiveHealth.kt`
+- `ui/SourceHealthScreen.kt`
+- `app/src/test/java/app/panda/tv/tvbox/SourceGovernanceTest.kt`（9 个单测）
+
+**锚点改动**
+
+| 文件 | 改动 | 上游冲突风险 |
+|---|---|---|
+| `tvbox/TvBoxManager.kt` | 新增 `sourceOverrides/healthStore/liveHealthStore/healthProbe/...` 成员与进度 flow；`CustomRouteResolver` 加默认方法 `sourceHealthOrder`；`manualOnlySources()` 排除已禁用/移除的夸克；`loadActiveConfigBlocking` 返回前过滤 `isExcluded` 站点（runtime 内部保留完整配置）；`importRouteBlocking` 成功后 `scheduleAutoHealthCheck()`；新增 `allActiveSitesRaw / startSiteHealthCheck / probeSiteNow / setSiteEnabled / removeSite / restoreSite / purgeRemovedSites / startLiveHealthCheck / displayLivePlaylist / maybeRunDailyLiveCheck`；`init` 末尾 5s 后 `maybeRunDailyLiveCheck()` | 中（`loadActiveConfigBlocking` 返回块、文件末尾新增一大段方法，均为新增/局部包装） |
+| `playback/PlaybackService.kt` | `prioritizeSites` 在冷却/近期失败分组后 `sortedBy { resolver.sourceHealthOrder("tvbox:${site.key}") ?: SiteHealth.UNKNOWN_ORDER }`（+import `SiteHealth`） | 低（函数体替换 8 行） |
+| `tvbox/TvBoxVodImport.kt` | 暴露 `probeUrl(api, type)`（包装原私有 `probe`） | 低（纯新增 1 行函数） |
+| `ui/Screen.kt` / `ui/MainActivity.kt` | Navigator 加 `openSourceHealth()`；MainActivity 实现 + `restoreNavigation` 加 `sourcehealth` 路由 | 低（各 +4~5 行） |
+| `ui/TvBoxConfigScreen.kt` | 顶栏加「源体检」按钮；`changeLive` 刷新直播源后调用 `startLiveHealthCheck(id)`（toast 改为「已刷新，正在检测频道…」） | 低 |
+| `ui/LiveScreen.kt` | 新增 `showAllChannels/healthUnsubscribe` 字段；`onShown` 订阅 `liveHealthStore` 动态重绘；标签栏末尾「显示全部/仅看可用」开关；`showGroup` 经 `displayLivePlaylist` 应用隐藏/排序 | 中（`showGroup` 重写 + 标签栏追加 1 个 pill） |
+| `ui/LivePlayerScreen.kt` | `startPlaylistLoad` 中 `loadLivePlaylist` 结果经 `displayLivePlaylist(sourceId, it, false)` | 低（1 行） |
+| `ui/SettingsScreen.kt` | 「线路与账号」区加「每日自动检测直播源」开关（`LiveHealthPrefs`，SharedPreferences `tv-live-health`） | 低 |
+
+- 回退：新增文件可整体删除；锚点均为局部新增/包装，逐个回退即可回到上游行为。
+- 行为提醒：`PlaybackService.prioritizeSites` 仅排序不删源，`DEAD` 源仍会在其余源都失败时被尝试。

@@ -101,6 +101,8 @@ class LiveScreen(ctx: Context, nav: Navigator, restored: Bundle? = null) : Scree
     private var previewJob: Job? = null
     private var previewLine = 0
     private var offAir = false
+    private var showAllChannels = false
+    private var healthUnsubscribe: (() -> Unit)? = null
 
     init {
         restored?.getString("channelId")?.let { groupFocus[selectedGroup] = it }
@@ -175,6 +177,9 @@ class LiveScreen(ctx: Context, nav: Navigator, restored: Bundle? = null) : Scree
                 if (shown && source != active && (loadJob?.isActive != true || active?.id != source?.id)) load(active)
             }
         }
+        healthUnsubscribe = nav.app.tvBox.liveHealthStore.subscribe {
+            scope.launch { if (shown && playlist != null) showGroup(selectedGroup) }
+        }
         val active = store.get().activeSource()
         if (active != source || playlist == null) load(active) else selected?.let { select(it, force = true) }
     }
@@ -183,6 +188,8 @@ class LiveScreen(ctx: Context, nav: Navigator, restored: Bundle? = null) : Scree
         shown = false
         unsubscribe?.invoke()
         unsubscribe = null
+        healthUnsubscribe?.invoke()
+        healthUnsubscribe = null
         loadJob?.cancel()
         programmeJob?.cancel()
         stopPreview()
@@ -266,6 +273,17 @@ class LiveScreen(ctx: Context, nav: Navigator, restored: Bundle? = null) : Scree
                 groups.addView(tab, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = Theme.dp(ctx, 6) })
                 tabs[name] = tab
             }
+            val toggle = Theme.navPill(ctx, if (showAllChannels) "仅看可用" else "显示全部").apply {
+                maxWidth = Theme.dp(ctx, 150)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setOnClickListener {
+                    showAllChannels = !showAllChannels
+                    text = if (showAllChannels) "仅看可用" else "显示全部"
+                    showGroup(selectedGroup)
+                    requestFocus()
+                }
+            }
+            groups.addView(toggle, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = Theme.dp(ctx, 6) })
             showGroup(selectedGroup)
             content.visibility = View.VISIBLE
             watch.post { if (shown && !content.hasFocus()) watch.requestFocus() }
@@ -273,11 +291,15 @@ class LiveScreen(ctx: Context, nav: Navigator, restored: Bundle? = null) : Scree
     }
 
     private fun showGroup(group: String?) {
-        selectedGroup = group
-        tabs.forEach { (name, button) -> button.isSelected = name == group }
-        val loaded = playlist ?: return
-        channels = if (group == null) loaded.channels else loaded.groups.first { it.name == group }.channels
-        val wanted = groupFocus[group] ?: nav.app.tvBox.liveStore.get().lastChannelId
+        val raw = playlist ?: return
+        // 按直播测活结果隐藏失效频道并重排线路（活线按延迟在前）
+        val loaded = nav.app.tvBox.displayLivePlaylist(source?.id, raw, showAllChannels) ?: raw
+        val effective = group?.takeIf { name -> loaded.groups.any { it.name == name && it.channels.isNotEmpty() } }
+        selectedGroup = effective
+        tabs.forEach { (name, button) -> button.isSelected = name == effective }
+        channels = if (effective == null) loaded.channels else loaded.groups.first { it.name == effective }.channels
+        if (channels.isEmpty()) return
+        val wanted = groupFocus[effective] ?: nav.app.tvBox.liveStore.get().lastChannelId
         val index = channels.indexOfFirst { it.id == wanted }.coerceAtLeast(0)
         row.adapter = ChannelAdapter(channels)
         row.selectedPosition = index

@@ -188,6 +188,7 @@ class MainActivity : Activity(), Navigator {
                 key == "settings" -> openSettings()
                 key == "about" -> openAboutDocument(AboutDocument.entries.firstOrNull { it.name == route.getString("document") } ?: break)
                 key == "tvbox" -> openTvBoxConfig()
+                key == "sourcehealth" -> openSourceHealth()
                 key == "cloud" -> openCloudDrives()
                 key == "player" -> {
                     openPlayer(route.getString("id") ?: break, route.getInt("episode", 1), route.getString("episodeKey"), route)
@@ -564,6 +565,12 @@ class MainActivity : Activity(), Navigator {
         if (app.userStore.recovery().needed) { openRecovery(); return }
         if (stack.lastOrNull() is TvBoxConfigScreen) return
         pushScreen(TvBoxConfigScreen(this, this))
+    }
+
+    override fun openSourceHealth() {
+        if (app.userStore.recovery().needed) { openRecovery(); return }
+        if (stack.lastOrNull() is SourceHealthScreen) return
+        pushScreen(SourceHealthScreen(this, this))
     }
 
     override fun openAboutDocument(document: AboutDocument) {

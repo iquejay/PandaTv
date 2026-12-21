@@ -139,6 +139,9 @@ internal object TvBoxVodImport {
         return withPath(uri, uri.rawPath, (params + action + search + listOf("pg=1", "pagesize=1")).joinToString("&"))
     }
 
+    /** 体外探活用的列表请求地址（`ac=list|detail&pg=1&pagesize=1`）。 */
+    fun probeUrl(api: String, type: Int): String = probe(api, type, null)
+
     private fun advertised(body: String, address: String): List<String> {
         val links = absolute.findAll(body).map { it.value } + href.findAll(body).map { it.groupValues[1] }.filter { it.startsWith('/') }
         return links.filter { it.contains("/api.php/", ignoreCase = true) }.mapNotNull {

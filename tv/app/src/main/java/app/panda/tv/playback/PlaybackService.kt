@@ -19,6 +19,7 @@ import app.panda.tv.tvbox.BUILTIN_QUARK_SITE_KEY
 import app.panda.tv.tvbox.BUNDLED_DRPY_JS_API
 import app.panda.tv.tvbox.CloudDriveProvider
 import app.panda.tv.tvbox.CustomRouteResolver
+import app.panda.tv.tvbox.SiteHealth
 import app.panda.tv.tvbox.TvBoxSite
 import app.panda.tv.tvbox.TvBoxSpiderRuntime
 import app.panda.tv.tvbox.TvBoxVod
@@ -2189,11 +2190,15 @@ class PlaybackService(
         val loggedInDrives = resolver.configuredCloudProviders()
         val customOrder = order?.filterNotNull().orEmpty()
         val now = catalogueClock()
-        fun prioritizeSites(list: List<TvBoxSite>): List<TvBoxSite> = synchronized(lock) {
-            val (notCooled, cooled) = list.partition { (failures["tvbox:${it.key}"]?.until ?: 0L) <= now }
-            val activePool = notCooled.ifEmpty { cooled }
-            val (healthy, recentFailures) = activePool.partition { !failures.containsKey("tvbox:${it.key}") }
-            healthy + recentFailures
+        fun prioritizeSites(list: List<TvBoxSite>): List<TvBoxSite> {
+            val ordered = synchronized(lock) {
+                val (notCooled, cooled) = list.partition { (failures["tvbox:${it.key}"]?.until ?: 0L) <= now }
+                val activePool = notCooled.ifEmpty { cooled }
+                val (healthy, recentFailures) = activePool.partition { !failures.containsKey("tvbox:${it.key}") }
+                healthy + recentFailures
+            }
+            // 源体检只做排序偏好：OK（按延迟）→ 未检测 → 慢 → 失效；DEAD 不删除，留在末尾，其余都失败时仍会尝试。
+            return ordered.sortedBy { site -> resolver.sourceHealthOrder("tvbox:${site.key}") ?: SiteHealth.UNKNOWN_ORDER }
         }
         val sites = if (customOrder.size > 1) {
             val byRoute = cfg.sites.groupBy { it.key.substringBefore(':') }

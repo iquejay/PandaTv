@@ -80,8 +80,16 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
     init {
         val header = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
+        val healthButton = Theme.pillButton(ctx, "源体检", padH = 14, padV = 8, sp = 13f).apply {
+            id = View.generateViewId()
+            tag = "source-health"
+            setOnClickListener { nav.openSourceHealth() }
+        }
         header.addView(Theme.label(ctx, "线路与直播", sp = 21f, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(healthButton, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = Theme.dp(ctx, 8) })
         header.addView(back)
+        healthButton.nextFocusRightId = back.id
+        healthButton.nextFocusLeftId = healthButton.id
         root.addView(header)
         root.addView(divider(Theme.LINE_2), LinearLayout.LayoutParams(-1, Theme.dp(ctx, 1)).apply {
             topMargin = Theme.dp(ctx, 12)
@@ -302,10 +310,20 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         if (routeChange?.isActive == true) return
         routeChange = scope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    if (refresh) checkNotNull(manager.refreshLiveSource(id)) else manager.liveStore.setActive(id)
+                val checking = if (refresh) {
+                    withContext(Dispatchers.IO) { checkNotNull(manager.refreshLiveSource(id)) }
+                    manager.startLiveHealthCheck(id)
+                } else {
+                    withContext(Dispatchers.IO) { manager.liveStore.setActive(id) }
+                    false
                 }
-                nav.toast(if (refresh) Copy.Live.REFRESHED else "已切换直播源")
+                nav.toast(
+                    when {
+                        !refresh -> "已切换直播源"
+                        checking -> "已刷新，正在检测频道…"
+                        else -> Copy.Live.REFRESHED
+                    }
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

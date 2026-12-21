@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21
 - 分支：在 `feature/quark-as-source` 起草；实施时按 Phase 切分支
-- 状态：部分拍板（§七 第 0 条已定：第三方源整理为独立清单文件、不预置进包、用户自行添加、失效可禁用/移除）；其余待确认，未写代码
+- 状态：§七 已全部拍板（2026-12-21 按推荐项）；**Phase 1（§4.0 / §4.1 / §4.3）已实现并通过 `:app:assembleDebug` + 9 个单测**（未 commit / 未 push，待真机或模拟器验收）；Phase 2–4 未开工
 - 前置：`bf296a9` Phase 1 自研夸克插件 `csp_Quark` + 内置源接入
 - 调研：2026-12-21 对网上 4K/高清插件、直播源、影视源的公开调研（见 §九）
 
@@ -301,16 +301,15 @@ interface CloudProviderBackend {
 
 ---
 
-## 七、待确认（拍板后开 Phase 1）
+## 七、拍板结果（2026-12-21，「继续吧」按推荐项全部确认）
 
 0. ~~第三方源怎么放~~ **已拍板（2026-12-21）**：不进包预置；整理成仓库内独立文件 `resources/community/community-sources.json`（+ `README.md`），用户自行添加；失效时 App 内可禁用/移除（§4.0）。
-
-1. **源体检触发**：导入后自动体检一次 + 手动按钮？（推荐：是）还是只手动？
-2. **我的网盘扩展顺序**：先 UC 后阿里？（推荐：是；115/百度按调研结论不做）
-3. **直播测活频率**：只手动「更新并检测」，还是默认每日一次（仅 WiFi）？（推荐：默认手动 + 可选每日）
-4. **画质偏好**：网盘原画优先默认开还是关？是否放设置项？（推荐：默认开、可关）
-5. **转存清理上限**：默认 50 条 / 按容量，是否可配？删除前是否每次确认（推荐首版每次确认）？
-6. **文档拆分**：Phase 1 确认后是否把 §4.1 / §4.3 拆成独立实施单（像 `DESIGN-夸克作为源.md` 那样）？
+1. **源体检触发**：**导入/刷新线路后自动体检一次** + 手动「体检全部」/单站「检测」。自动体检同站 10 分钟内不重复探测；并发默认 4（低内存设备 2），单站 8s 超时（内置 `asset://` 夸克插件放宽到 30s 冷启动）。仅导入完成时与用户手动触发，不做后台常驻轮询。
+2. **我的网盘扩展顺序**：先 **UC** 后 **阿里**（115/百度按调研结论不做）。Phase 2 实施。
+3. **直播测活频率**：**默认手动**（源体检页每源「检测」/ 线路页「刷新」后自动触发），设置里提供「每日自动检测直播源」开关（**默认关**，仅 Wi-Fi/有线，24 小时内最多一次）。
+4. **画质偏好**：网盘原画优先**默认开、可关**（Phase 3 实施，放设置项）。
+5. **转存清理上限**：默认 **50 条**、可配；**删除前每次确认**（Phase 3 实施）。
+6. **文档拆分**：Phase 1 不拆独立实施单，实施记录并入本文 §十；Phase 2/3 开工时再各拆一份（仿 `DESIGN-夸克作为源.md`）。
 
 ---
 
@@ -318,9 +317,11 @@ interface CloudProviderBackend {
 
 **新增（已建 / 预计）**
 - `resources/community/community-sources.json`、`resources/community/README.md`（已建，不进 APK）
-- `tv/app/src/main/java/app/panda/tv/tvbox/SourceHealthStore.kt`、`tvbox/SourceOverrides.kt`（Phase 1）
-- `tv/app/src/main/java/app/panda/tv/tvbox/SourceHealthProbe.kt`
-- `tv/app/src/main/java/app/panda/tv/tvbox/LiveHealth.kt`
+- `tv/app/src/main/java/app/panda/tv/tvbox/SourceOverrides.kt`（已建：`SourceOverridesStore` + `SiteOverride`）
+- `tv/app/src/main/java/app/panda/tv/tvbox/TvBoxHealthStore.kt`、`TvBoxHealthProbe.kt`（已建；原计划名 `SourceHealthStore.kt` 与既有 `state/SourceHealthStore.kt`（播放健康分）重名，改用 `TvBoxHealth*`；数据类型 `SiteHealth`）
+- `tv/app/src/main/java/app/panda/tv/tvbox/LiveHealth.kt`（已建：`LiveHealthStore` / `LiveHealthProbe` / `LiveHealthPrefs`）
+- `tv/app/src/main/java/app/panda/tv/ui/SourceHealthScreen.kt`（已建：源体检页，含站点治理与直播源检测）
+- `tv/app/src/test/java/app/panda/tv/tvbox/SourceGovernanceTest.kt`（已建：9 个单测）
 - `tv/app/src/main/java/app/panda/tv/tvbox/cloud/CloudProviderBackend.kt`（+ `UcBackend.kt` 等，Phase 2）
 - `tv/app/src/main/java/app/panda/tv/net/ResilientHttp.kt`（Phase 3）
 - `tv/quark-spider/.../ResilientHttp.kt`、`cloud/UcClient.kt`（Phase 2/3）
@@ -346,3 +347,47 @@ interface CloudProviderBackend {
 - 聚合参考：jovian-zhibai/tvbox-sync-config、Lightconer/tvbox-ysc-config、ReneT3/tvbox-ysc-config、YiMing918/ym-tvbox、25175/tvyuan、lebond2021/mediasources
 - 直播参考：Qingyxiong/live-sources、Lightconer/TVBox-Sources、mymsnn/DailyIPTV、Guovin/iptv-api、live.zbds.top
 - 网盘直连体验参考：Guobamao/tvbox-desktop
+
+---
+
+## 十、Phase 1 实施记录（2026-12-21，待提交）
+
+### 10.1 源治理（§4.0）
+
+- **持久化**：`tvbox-source-overrides.json`（`SourceOverridesStore`，键 = `TvBoxSite.key`，即 `routeId:siteKey` 或内置 `quark`）。字段 `disabled / disabledReason(manual|dead|removed) / deadStreak / name / updatedAt`。
+- **自动失效禁用**：体检 `DEAD` 连续 2 次 → `disabled=true, reason=dead`；体检 `OK/SLOW` 只清零 `deadStreak`，**不自动解禁**；手动禁用期间失败只累计次数、原因保持 `manual`。
+- **启用/禁用**：禁用即从 `TvBoxManager.loadActiveConfigBlocking()` 返回的配置里剔除（`runtime` 内部仍保留完整配置，便于体检页展示/恢复/重新检测）；启用清 `deadStreak` 并立即单站检测一次。
+- **移除/恢复**：`remove` 写墓碑（`reason=removed`），重新导入/整仓刷新不复活；`restore` 清墓碑；`purgeRemoved` 清空全部墓碑；墓碑不参与自动禁用/体检。
+- **入口**：线路与直播页顶部「源体检」按钮 → `SourceHealthScreen`；线路面板的「仅手动」源（内置夸克网盘）被禁用/移除后不再出现在可选列表（`manualOnlySources()` 已判断）。
+
+### 10.2 源体检（§4.1）
+
+- **探测策略**（`TvBoxHealthProbe`）：
+  - type 0/1：`PublicNetwork.getText(TvBoxVodImport.probeUrl(api, type))`（`ac=list|detail&pg=1&pagesize=1`，连接 3.5s / 读取 5s / 1MB 上限），至少 1 条 `id+name` 才 `OK`。
+  - type 3：在工作线程池里调 `runtime.search(site, "爱情", quick=false)`；第三方插件单站超时 8s，内置 `asset://` 插件 30s（冷启动 + 盘搜预算）；未审批/未缓存 JAR 直接 `PLUGIN_FAIL`（不触发重新授权）。
+  - type 4：`PublicNetwork.openPublic` 只看 HTTP 200。
+- **判定**：延迟 ≤ 2500ms 为 `OK`，> 2500ms 为 `SLOW`；失败按 `TIMEOUT / HTTP_4XX / HTTP_5XX / BAD_PAYLOAD / PLUGIN_FAIL / JS_ERROR / UNREACHABLE` 分类并记 `detail`。
+- **存储**：`tvbox-source-health.json`（`TvBoxHealthStore`，键 `tvbox:<site.key>`，TTL 6h，上限 2000 条）。
+- **并发/触发**：默认并发 4（低内存设备 2）；导入/刷新线路后自动体检（同站 10 分钟内跳过）；「体检全部」强制重测；单站「检测」随时可点。
+- **接入播放**：`PlaybackService.prioritizeSites` 在现有失败冷却与近期失败分组之后，按 `OK(延迟升序) → 未检测 → SLOW → DEAD` 稳定排序；`DEAD` 不删除，其余都失败时仍会尝试。`CustomRouteResolver.sourceHealthOrder(key)` 提供排序键（默认 null）。
+
+### 10.3 直播治理（§4.3）
+
+- **探测**（`LiveHealthProbe`）：逐频道对每条线路 `PublicNetwork.openPublic(url, "GET", headers + Range: bytes=0-1023, connect 2.5s / read 3.5s)`，读最多 512 字节；200–206 且读到数据才算活，记录 TTFB。并发默认 8（低内存 4）。
+- **存储**：`live-health.json`（频道级：`alive / latencyMs / aliveLines / totalLines / lineLatencyMs(url→ms，-1=死) / detail / checkedAt`；源级：`totalChannels / aliveChannels / deadChannels / medianLatencyMs / checkedAt`；TTL 6h）。
+- **显示**：`LiveHealthStore.apply(sourceId, playlist, showAll)` 重排线路为「活线按延迟升序 → 未测 → 死线」，默认隐藏无活线的频道；全部频道失效时原样返回避免空白。
+  - `LiveScreen`：切分组/订阅体检结果时动态应用；标签栏末尾加「显示全部 / 仅看可用」开关（默认只显示有活线的频道）。
+  - `LivePlayerScreen`：加载时应用（默认隐藏失效频道），线路播放回退顺序也按延迟排序。
+  - `TvBoxManager.displayLivePlaylist(...)` 统一出口。
+- **触发**：线路页直播源「刷新」后自动启动测活；`SourceHealthScreen`「直播源」区每个源（含内置 CCTV）可点「检测」；设置项「每日自动检测直播源」默认关（仅 Wi-Fi/有线，24h 最多一次，冷启动 5s 后检查）。
+
+### 10.4 构建与验证
+
+- `:app:compileDebugKotlin`、`:app:assembleDebug` 通过；`:app:testDebugUnitTest` 9/9 通过（`SourceGovernanceTest`：自动禁用/手动禁用/墓碑/恢复、健康排序与 TTL、直播隐藏/排序/过期）。
+- **模拟器冒烟（Pixel_API_30 / Android 11，`app-debug.apk`）**：
+  - 设置 → 线路与直播 → 顶部「源体检」→ 源体检页正常渲染（2 站点：爱看（官方）、夸克网盘；1 直播源：央视频道 17 频道）。
+  - 单站「检测」：爱看（官方）→「可用 · 1269ms」，汇总变「可用 1 · 未检测 1」，`tvbox-source-health.json` 落盘。
+  - 直播源「检测」：央视频道 →「频道 17 · 可用 17 · 失效 0 · 中位 113ms」，`live-health.json` 落盘。
+  - 「禁用」夸克网盘 → 汇总「禁用 1」、行变「已禁用 · 不参与自动选源」，`tvbox-source-overrides.json` 写 `disabledReason=manual`；「移除」→ 确认弹窗 → 站点列表只剩 1 条，底部「已移除的源（1）· 夸克网盘 · 恢复」；「恢复」→ 回到 2 条且 `sites:{}` 清空。全程无崩溃。
+  - 设置页「每日自动检测直播源」开关已显示（默认关）。
+- 未做：导入线路后的自动体检实测、「体检全部」批量实测（夸克插件用测试凭证会等到 30s 超时）、真机验收（导入后自动体检、`prioritizeSites` 排序对实际选源的影响、`LiveScreen` 隐藏失效频道效果）。验收项见 §4.0 / §4.1 / §4.3「验收」。

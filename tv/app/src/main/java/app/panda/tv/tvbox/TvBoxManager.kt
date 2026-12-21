@@ -6,13 +6,21 @@ import android.util.Log
 import app.panda.tv.model.Json
 import app.panda.tv.net.PublicNetwork
 import app.panda.tv.playback.RemoteManifest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
@@ -34,6 +42,8 @@ interface CustomRouteResolver {
     fun isManualOnlySource(key: String): Boolean = false
     /** 线路面板里追加展示的手动源（sourceKey to 显示名），只在已登录对应网盘时返回。 */
     fun manualOnlySources(): List<Pair<String, String>> = emptyList()
+    /** 源体检排序键（越小越先尝试）；null 表示未检测/已过期，按 UNKNOWN 档处理。 */
+    fun sourceHealthOrder(key: String): Long? = null
 }
 
 /**
@@ -70,6 +80,20 @@ class TvBoxManager(
     )
     private val gatewayHost = lazy { TvBoxNativeHost(appContext.applicationContext, { lanServer.startProxy() }, "/api/spider/media/") }
 
+    // ---- Phase 1：源体检 / 失效禁用 / 移除墓碑 / 直播测活（独立文件持久化） ----
+    val sourceOverrides = SourceOverridesStore(File(baseDir, "tvbox-source-overrides.json"))
+    val healthStore = TvBoxHealthStore(File(baseDir, "tvbox-source-health.json"))
+    val liveHealthStore = LiveHealthStore(File(baseDir, "live-health.json"))
+    private val healthProbe = TvBoxHealthProbe(runtime)
+    private val liveHealthProbe = LiveHealthProbe()
+    private val healthJobLock = Any()
+    private var healthJob: Job? = null
+    private var liveHealthJob: Job? = null
+    private val healthProgressState = MutableStateFlow<HealthProgress?>(null)
+    val healthProgress: StateFlow<HealthProgress?> = healthProgressState.asStateFlow()
+    private val liveHealthProgressState = MutableStateFlow<HealthProgress?>(null)
+    val liveHealthProgress: StateFlow<HealthProgress?> = liveHealthProgressState.asStateFlow()
+
     private val configs = java.util.concurrent.ConcurrentHashMap<String, Pair<TvBoxRouteEntry, TvBoxConfig>>()
     private val configurationLock = Any()
     private val phoneManagement = MutableStateFlow<TvBoxLanServer.ManagementAccess?>(null)
@@ -95,6 +119,10 @@ class TvBoxManager(
         cloudStore.subscribe {
             onActiveRouteChanged?.invoke()
             Thread { runCatching { runtime.syncActiveSpiderCloudCredentials() } }.start()
+        }
+        appScope.launch(Dispatchers.IO) {
+            delay(5_000)
+            runCatching { maybeRunDailyLiveCheck() }.onFailure { Log.w(TAG, "每日直播检测未执行", it) }
         }
     }
 
@@ -245,8 +273,11 @@ class TvBoxManager(
         key == "tvbox:$BUILTIN_QUARK_SITE_KEY" || key.startsWith("tvbox:$BUILTIN_QUARK_SITE_KEY/")
 
     override fun manualOnlySources(): List<Pair<String, String>> =
-        if (cloudStore.get(CloudDriveProvider.QUARK) != null) listOf("tvbox:$BUILTIN_QUARK_SITE_KEY" to "夸克网盘")
-        else emptyList()
+        if (cloudStore.get(CloudDriveProvider.QUARK) != null && !sourceOverrides.isExcluded(BUILTIN_QUARK_SITE_KEY)) {
+            listOf("tvbox:$BUILTIN_QUARK_SITE_KEY" to "夸克网盘")
+        } else emptyList()
+
+    override fun sourceHealthOrder(key: String): Long? = healthStore.sortKeyIfFresh(key)
 
     /** 内置夸克网盘源：自研插件 csp_Quark（asset 内置 jar），不走 facat.json / routeStore。 */
     private fun builtinQuarkConfig(): TvBoxConfig = TvBoxConfig(
@@ -311,6 +342,193 @@ class TvBoxManager(
             val before = routeStore.get()
             if (routeStore.promoteRoute(id) !== before) invalidateConfiguration()
         }
+    }
+
+    // ---- Phase 1：源体检 / 失效禁用 / 移除墓碑（§4.0 + §4.1） ----
+
+    /** 当前生效配置里的全部站点（含已禁用/已移除，供源体检页展示与恢复用）。 */
+    fun allActiveSitesRaw(): List<TvBoxSite> {
+        loadActiveConfigBlocking()
+        return runtime.currentConfig()?.sites.orEmpty()
+    }
+
+    /** 启动一次站点体检（后台 appScope，退出页面不中断；重复触发会被忽略）。 */
+    fun startSiteHealthCheck(sites: List<TvBoxSite>? = null, force: Boolean = true) {
+        synchronized(healthJobLock) {
+            if (healthJob?.isActive == true) return
+            healthJob = appScope.launch(Dispatchers.IO) {
+                try {
+                    runSiteHealth(sites ?: allActiveSitesRaw(), force)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    Log.w(TAG, "源体检失败", error)
+                } finally {
+                    healthProgressState.value = null
+                }
+            }
+        }
+    }
+
+    /** 导入线路后自动体检一次（同站 10 分钟内不重复探测）。 */
+    private fun scheduleAutoHealthCheck() {
+        appScope.launch(Dispatchers.IO) {
+            delay(300)
+            val sites = runCatching { allActiveSitesRaw() }.getOrNull() ?: return@launch
+            synchronized(healthJobLock) {
+                if (healthJob?.isActive == true) return@launch
+                healthJob = appScope.launch(Dispatchers.IO) {
+                    try {
+                        runSiteHealth(sites, force = false)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Throwable) {
+                        Log.w(TAG, "自动源体检失败", error)
+                    } finally {
+                        healthProgressState.value = null
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isLowRamDevice(): Boolean =
+        (appContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+
+    private suspend fun runSiteHealth(targets: List<TvBoxSite>, force: Boolean) {
+        val now = System.currentTimeMillis()
+        val sites = targets.filter { site ->
+            if (sourceOverrides.isRemoved(site.key)) return@filter false
+            if (force) return@filter true
+            val raw = healthStore.getRaw("tvbox:${site.key}") ?: return@filter true
+            now - raw.checkedAt >= AUTO_SKIP_MS
+        }
+        if (sites.isEmpty()) return
+        val total = sites.size
+        healthProgressState.value = HealthProgress(0, total, true)
+        val semaphore = Semaphore(if (isLowRamDevice()) 2 else 4)
+        var done = 0
+        val results = coroutineScope {
+            sites.map { site ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        val result = runCatching { healthProbe.probe(site) }.getOrElse { error ->
+                            SiteHealth(
+                                key = "tvbox:${site.key}",
+                                state = SiteHealth.State.DEAD,
+                                detail = error.message.orEmpty().take(80),
+                                failKind = SiteHealth.FailKind.UNREACHABLE,
+                                checkedAt = System.currentTimeMillis(),
+                            )
+                        }
+                        synchronized(this@TvBoxManager) {
+                            done += 1
+                            healthProgressState.value = HealthProgress(done, total, true)
+                        }
+                        result
+                    }
+                }
+            }.awaitAll()
+        }
+        applyProbeResults(sites, results)
+    }
+
+    private fun applyProbeResults(sites: List<TvBoxSite>, results: List<SiteHealth>) {
+        healthStore.putAll(results)
+        val byKey = results.associateBy { it.key }
+        var newlyDisabled = false
+        for (site in sites) {
+            val result = byKey["tvbox:${site.key}"] ?: continue
+            when (result.state) {
+                SiteHealth.State.DEAD -> if (sourceOverrides.recordDead(site.key, site.name)) newlyDisabled = true
+                SiteHealth.State.OK, SiteHealth.State.SLOW -> sourceOverrides.recordAlive(site.key, site.name)
+                SiteHealth.State.UNKNOWN -> Unit
+            }
+        }
+        if (newlyDisabled) onActiveRouteChanged?.invoke()
+    }
+
+    /** 单站检测（禁用中的站点也可检测；失败也不自动解禁，等用户点「启用」）。 */
+    fun probeSiteNow(site: TvBoxSite) {
+        appScope.launch(Dispatchers.IO) {
+            val result = runCatching { healthProbe.probe(site) }.getOrNull() ?: return@launch
+            applyProbeResults(listOf(site), listOf(result))
+        }
+    }
+
+    /** 手动启用/禁用：禁用即不进候选（配置保留）；启用清标记并立即单站体检一次。 */
+    fun setSiteEnabled(site: TvBoxSite, enabled: Boolean) {
+        sourceOverrides.setEnabled(site.key, site.name, enabled)
+        if (enabled) {
+            healthStore.clear("tvbox:${site.key}")
+            probeSiteNow(site)
+        }
+        onActiveRouteChanged?.invoke()
+    }
+
+    /** 移除：记墓碑，整仓重新导入不复活；可用 [restoreSite] 恢复、[purgeRemovedSites] 彻底清除。 */
+    fun removeSite(site: TvBoxSite) {
+        sourceOverrides.remove(site.key, site.name)
+        onActiveRouteChanged?.invoke()
+    }
+
+    fun restoreSite(key: String) {
+        sourceOverrides.restore(key)
+        onActiveRouteChanged?.invoke()
+    }
+
+    fun purgeRemovedSites() {
+        sourceOverrides.purgeRemoved()
+        onActiveRouteChanged?.invoke()
+    }
+
+    // ---- Phase 1：直播测活 / 失效隐藏 / 延迟排序（§4.3） ----
+
+    /** 启动一次直播频道测活（后台执行；重复触发忽略）。返回是否已启动。 */
+    fun startLiveHealthCheck(sourceId: String? = null): Boolean {
+        val id = sourceId ?: liveStore.get().activeSource()?.id ?: return false
+        synchronized(healthJobLock) {
+            if (liveHealthJob?.isActive == true) return false
+            liveHealthJob = appScope.launch(Dispatchers.IO) {
+                try {
+                    val playlist = runCatching { loadLivePlaylistBlocking(id) }.getOrNull() ?: return@launch
+                    if (playlist.channels.isEmpty()) return@launch
+                    val total = playlist.channels.size
+                    liveHealthProgressState.value = HealthProgress(0, total, true)
+                    val result = liveHealthProbe.probePlaylist(id, playlist, if (isLowRamDevice()) 4 else 8) { done, count ->
+                        liveHealthProgressState.value = HealthProgress(done, count, true)
+                    }
+                    liveHealthStore.save(result)
+                    onLiveSourcesChanged?.invoke()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    Log.w(TAG, "直播测活失败", error)
+                } finally {
+                    liveHealthProgressState.value = null
+                }
+            }
+        }
+        return true
+    }
+
+    /** 展示用：按体检结果隐藏失效频道并重排线路（原始 playlist 不变）。 */
+    fun displayLivePlaylist(sourceId: String?, raw: ParsedLivePlaylist?, showAll: Boolean = false): ParsedLivePlaylist? =
+        raw?.let { liveHealthStore.apply(sourceId, it, showAll) }
+
+    /** 每日自动检测（默认关，仅 Wi-Fi/有线，24 小时内最多一次）。 */
+    fun maybeRunDailyLiveCheck() {
+        if (!LiveHealthPrefs.autoDaily(appContext)) return
+        val now = System.currentTimeMillis()
+        if (now - LiveHealthPrefs.lastAutoAt(appContext) < DAILY_LIVE_CHECK_MS) return
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return
+        @Suppress("DEPRECATION")
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        val unmetered = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true ||
+            caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) == true
+        if (!unmetered) return
+        LiveHealthPrefs.markAuto(appContext, now)
+        startLiveHealthCheck()
     }
 
     fun pendingPluginCount(route: TvBoxRouteEntry): Int {
@@ -449,7 +667,10 @@ class TvBoxManager(
                 }
             }
         }
-        if (result.hasRoute) invalidateConfiguration()
+        if (result.hasRoute) {
+            invalidateConfiguration()
+            scheduleAutoHealthCheck()
+        }
         return result
     }
 
@@ -751,7 +972,11 @@ class TvBoxManager(
         return synchronized(configurationLock) {
             if (routeStore.get() != state) return@synchronized null
             runtime.activateConfigs(if (loaded.isEmpty()) loaded else loaded + builtinQuarkConfig())
-            runtime.currentConfig()
+            // 禁用/移除的站点不进候选（runtime 内部仍保留完整配置，便于体检页展示与恢复）。
+            runtime.currentConfig()?.let { active ->
+                val visible = active.sites.filterNot { sourceOverrides.isExcluded(it.key) }
+                if (visible.size == active.sites.size) active else active.copy(sites = visible)
+            }
         }
     }
 
@@ -873,6 +1098,8 @@ class TvBoxManager(
 
     companion object {
         private const val TAG = "PandaTvBox"
+        private const val AUTO_SKIP_MS = 10 * 60 * 1000L
+        private const val DAILY_LIVE_CHECK_MS = 24 * 60 * 60 * 1000L
     }
 }
 

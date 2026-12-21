@@ -30,6 +30,7 @@ import app.panda.tv.model.LiveRenderMode
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
 import app.panda.tv.model.TvFontSize
+import app.panda.tv.tvbox.LiveHealthPrefs
 import java.io.File
 
 class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
@@ -107,6 +108,13 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         col.addView(firstRow)
         cloudValueTv = Theme.label(ctx, "未登录", sp = 14f, color = Theme.PAPER_70, bold = true)
         col.addView(rowShell("网盘账号", trailing = cloudValueTv) { nav.openCloudDrives() })
+        val autoLiveCheck = SwitchView(ctx, LiveHealthPrefs.autoDaily(ctx))
+        col.addView(rowShell("每日自动检测直播源", trailing = autoLiveCheck) {
+            val enabled = !LiveHealthPrefs.autoDaily(ctx)
+            LiveHealthPrefs.setAutoDaily(ctx, enabled)
+            autoLiveCheck.setChecked(enabled)
+            nav.toast(if (enabled) "已开启：仅 Wi-Fi/有线，每日最多检测一次" else "已关闭每日自动检测")
+        })
 
         col.addView(sectionLabel("显示与声音"))
         liveRenderModeValueTv = Theme.label(ctx, s.liveRenderMode.label, sp = 14f, color = Theme.PAPER_70, bold = true)

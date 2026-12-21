@@ -24,6 +24,7 @@ interface Navigator {
     fun updateFontSize(size: TvFontSize)
     fun openAboutDocument(document: AboutDocument)
     fun openTvBoxConfig()
+    fun openSourceHealth()
     fun openCloudDrives()
     fun openShareSearch()
     fun openMyQuark()

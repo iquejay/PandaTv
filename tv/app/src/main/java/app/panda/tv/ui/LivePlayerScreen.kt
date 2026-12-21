@@ -199,7 +199,7 @@ class LivePlayerScreen(
         loadJob?.cancel()
         loadJob = scope.launch {
             try {
-                val loaded = nav.app.tvBox.loadLivePlaylist(sourceId)
+                val loaded = nav.app.tvBox.loadLivePlaylist(sourceId)?.let { nav.app.tvBox.displayLivePlaylist(sourceId, it, false) }
                 if (destroyed) return@launch
                 if (loaded == null || loaded.channels.isEmpty()) {
                     showError(Copy.Live.SOURCE_UNAVAILABLE)
