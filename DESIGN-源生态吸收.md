@@ -1,0 +1,308 @@
+# 设计：吸收外部源生态的能力（源体检 / 我的网盘 / 直播治理 / 抗干扰 HTTP / 4K 体验）
+
+- 日期：2026-12-21
+- 分支：在 `feature/quark-as-source` 起草；实施时按 Phase 切分支
+- 状态：待确认（先设计，未写代码）
+- 前置：`bf296a9` Phase 1 自研夸克插件 `csp_Quark` + 内置源接入
+- 调研：2026-12-21 对网上 4K/高清插件、直播源、影视源的公开调研（见 §九）
+
+---
+
+## 一、结论先行
+
+调研了一大圈（4K 插件、4K 影视源、直播源、聚合仓），**值得吸收的不是那些源本身，而是它们背后的工程能力**：
+
+| 想吸收的 | 说白了的现实 | 我们该做的 |
+|---|---|---|
+| 4K 影视源 / 采集站（小盒子 4K、欧歌、牛虎、饭太硬……） | 全是未授权采集站，寿命以周计，还有版权风险 | **不预置、不搬运**；只做「用户自行导入 + 我们把它管好」：源体检、健康排序、快速换源 |
+| 4K 网盘源（`csp_MyQuark`/`csp_MyAli`/`csp_MyUc`、柒豪 4K） | 靠登录用户自己的网盘拿原画，质量最高、不依赖别人死活 | **这是真正能变成我们自己的**：把「我的网盘」从夸克扩到 UC / 阿里，再串上盘搜 → 转存 → 原画播放，就是自有的 4K 源闭环 |
+| 直播源（zbds IPTV4、Qingyxiong、Lightconer、DailyIPTV） | 社区每小时测活、有台标和 EPG | 吸收「测活 + 延迟排序 + 失效隐藏 + 定时刷新」这套治理，源由用户导入，我们不预置第三方清单 |
+| 插件/JAR（FongMi CatVodSpider、CatVodSpider-standalone） | 协议我们已兼容（`csp_*` + DEX） | 对齐 12 月新版协议、做兼容性回归；借鉴 zero-dependency HTTP 的几种抗干扰做法 |
+| 聚合仓（tvbox-sync-config、tvyuan、mediasources） | GitHub Actions 每天测速去重合并 | 把「测活 → 排序 → 去死链」搬进客户端，作为产品能力，而不是维护一个订阅地址 |
+
+原则：
+
+1. **不预置任何第三方采集站 / 影视源 / 直播清单**到 APK 或默认配置（合规 + 必然失效，写进包的默认源坏了还会拖累口碑）。
+2. 吸收的是**引擎、协议、治理、体验**，改造成我们自己的模块。
+3. 对第三方源的依赖必须可体检、可降级、可替换；任何源进不来不能拖死整个播放链路。
+4. 长期自有主线只有两条：**「我的网盘」+ 盘搜**（用户自己的 4K 原画），以及**可远程更新的官方线路清单**（`resources/drpy/official-routes.json` + remote manifest，只放我们自己维护或合法的源）。
+
+---
+
+## 二、调研清单摘录（2026-12-21）
+
+### 2.1 4K / 高清插件（TVBox `type=3`、`csp_*` DEX JAR）
+
+| 项目 | 关键点 | 参考价值 |
+|---|---|---|
+| **FongMi/CatVodSpider** | 官方插件工程（12-20 还在更新）；Java / Python / QuickJS；`custom_spider.jar` 含 `csp_PanSou`（盘搜）、`csp_Alist`、`csp_Bili` 等；12 月刚删掉 legacy file spiders、更新 QuickJS SDK | 协议基线；对照 `csp_Quark` 的接口签名；`csp_My*` 系（挂用户网盘）思路 |
+| **CatVodSpider-standalone**（gongchuang1089） | 纯 Java 零第三方依赖 `spider.jar`：自写 Socket HTTP、DNS 多 IP 并行竞速、手写 chunked/gzip、绕过 WAF 挂起、三级缓存、首分片预取；早期含 4K/聚合站，11 月删剩约 5 站 | HTTP 抗干扰做法可移植 |
+| **柒豪 4K.json**（SauronLi/TVConfig） | 混合源：drpy2 JS + `csp_MyAli` / `csp_MyQuark` / `csp_MyUc`，`ext` 指本地 token / cookie 文件 | 「我的网盘」系列最直接的对标 |
+| **qist/tvbox、ym-tvbox、yangmi2026（9527.jar / 1.jar / xs.jar）** | 4K 配置 + 配套 jar | 主要是配置分发，不必跟 |
+
+### 2.2 4K / 高清影视源（配置与聚合）
+
+- 4K 专仓：小盒子 4K `xhztv.top/4k.json`、欧歌 4K `tv.nxog.top/m`、夏夏 `qk4k.json`、牛虎 `1.json`（197 站 / 38 个 4K 网盘源 / 每天两次测活）。
+- 综合单仓：饭太硬、肥猫、王二小、老刘备、小马、摸鱼儿、高天流云等。
+- 聚合仓（每天/每小时自动测速汇总）：`jovian-zhibai/tvbox-sync-config`（20/20）、`Lightconer/tvbox-ysc-config`（9/10）、`ReneT3/tvbox-ysc-config`、`YiMing918/ym-tvbox`、`25175/tvyuan`、`lebond2021/mediasources`（去重 + key 冲突 + csp 类名反查 jar + 按可用性排序）。
+
+### 2.3 直播源
+
+- `live.zbds.top/tv/iptv4.txt`（实测 633 频道、可播率 86%，首选）。
+- `Qingyxiong/live-sources`（每小时测活、带 EPG `epg.erw.cc/all.xml`）。
+- `Lightconer/TVBox-Sources`（每 4 小时生成 live.m3u / live.txt / tvbox.json）。
+- `mymsnn/DailyIPTV`（A/B/C 分级，140 个有效频道）、`Guovin/iptv-api`（自动测速）。
+- 有魂直播（频道量大、死链多）。
+
+### 2.4 网盘直连体验参考
+
+- **Guobamao/tvbox-desktop**：只读列目录（零转存）→ 播放单集按需转存 → FIFO 清理缓存防爆盘；本地 HTTP 代理透传请求头；原画解码不了自动降级转码流；夸克 / UC / 阿里 / 百度。
+
+---
+
+## 三、现有能力盘点（代码锚点）
+
+| 能力 | 现有位置 | 现状 |
+|---|---|---|
+| 配置导入与站点校验 | `tvbox/TvBoxConfigParser.kt`、`TvBoxVodImport.kt`、`TvBoxConfigScreen.kt` | 支持单仓/多仓、CMS `ac=list` 探测；`SiteStatus(Supported/Unsupported/Unavailable)` 只在导入时定点探测 |
+| 选源与失败冷却 | `playback/PlaybackService.kt`（`candidates` / `selectTvBoxSites` / `prioritizeSites` / `failures`） | 只有「失败冷却（until）」+ 配置顺序；无延迟、无健康分、无画质权重 |
+| 插件运行时 | `TvBoxSpiderRuntime.kt`、`TvBoxPluginProcess.kt`、`SpiderJarTrust.kt`、`TvBoxManager.kt` | DEX JAR、独立进程、审批 + `shareCloud` 授权；`asset://` 内置（本轮 `csp_Quark`） |
+| 网盘凭证 | `CloudDriveStore.kt`、`CloudDriveAuth.kt`（夸克/UC/阿里/115 扫码）、`CloudDriveScopes.kt`、`SpiderContext.syncCloud` | 4 家可扫码，凭证注入插件链路已通；但**播放闭环只有夸克**（`QuarkShareKit`、`QuarkEpisodeParser`、`QuarkPlayPrepare`、`QuarkSavedLocator`、`quark-spider/QuarkClient`） |
+| 盘搜 | `PanSouSearch.kt`（`WpzSouSearch` + `MediaHit`） | 已接入；目前只服务夸克 |
+| 直播 | `LiveSourceStore.kt`、`LivePlaylistParser.kt`、`LiveGuide.kt`、`CctvChannels.kt` | 导入 m3u/txt/tvbox lives、EPG 匹配、内置央视；**无测活、无延迟排序、无失效隐藏** |
+| 播放器 | `ui/PlayerScreen.kt`、`playback/PlaybackStartupBudget.kt` | 自动换源已有；无「原画失败降级转码」策略 |
+
+**缺口**：
+
+1. 源只在导入时验一次，之后坏了靠失败冷却，用户看不到「哪些源还活着、多快」。
+2. 我的网盘只有夸克（可播），UC/阿里只有登录和凭证注入，不能当影视源用。
+3. 直播源没有测活和排序，频道一多就是一堆死链。
+4. 插件/App 的 HTTP 没有多 IP/多域名竞速与抗挂起处理。
+5. 没有画质偏好（4K / 网盘原画优先）。
+6. 转存只做去重缓存，没有容量/清理策略。
+
+---
+
+## 四、吸收方案
+
+按优先级分 5 块，每块独立可交付。建议顺序：**§4.1 → §4.2 → §4.3 → §4.4 → §4.5 → §4.6**。
+
+### 4.1 源体检 SourceHealth（客户端「测活 + 排序」）
+
+把聚合仓每天做的 GitHub Actions 测活搬进 App，变成用户可见、播放可用的本地能力。
+
+**数据模型**
+
+```kotlin
+// tvbox/SourceHealthStore.kt（新）
+data class SourceHealth(
+    val key: String,          // "tvbox:<site.key>" 或 routeId
+    val state: State,         // OK / SLOW / DEAD / UNKNOWN
+    val latencyMs: Int?,
+    val checkedAt: Long,
+    val detail: String = "",  // 失败原因：超时 / 403 / 解析失败…
+) { enum class State { OK, SLOW, DEAD, UNKNOWN } }
+```
+
+- 持久化 `File(baseDir, "tvbox-source-health.json")`，写入用现有 `writeAtomic`；TTL 6 小时，过期视为 `UNKNOWN`。
+- 上限：只保留最近 N=2000 条，防止无限增长。
+
+**探测策略（按站点类型）**
+
+| 类型 | 探测方式 | 判活 |
+|---|---|---|
+| type 0/1（CMS 采集） | 复用 `TvBoxVodImport.probe`：`endpoint(api) + ?ac=list`（JSON/XML） | 返回 ≥1 条 `vod_id + vod_name`；记录首包延迟 |
+| type 3 + `csp_*` | 已有 `customRoutes.search`/`detail` 的轻量路径会拉起插件，成本高 → **只对已批准且已缓存的 JAR** 用固定测试词调一次 `search`（超时 8s），失败算 `DEAD`，但**不自动重新授权** | 有返回即 OK；插件加载失败单独标 `PLUGIN_FAIL` |
+| type 3 DRPY / JS | 现有 JS 运行时 `TvBoxJsRuntime` 调一次固定词搜索（超时 8s） | 有返回即 OK |
+| type 4（远程解析/特殊） | 只校验 `api` HTTP 200（HEAD/GET 首包） | 200 即 OK，不深挖 |
+| 直播源（见 §4.3） | 频道级测流，不走这里 | — |
+
+- 并发 4（低端盒子 2）；单探测超时 8s；**只在 WiFi / 用户手动触发 / 导入完成后触发一次**，不后台常驻轮询。
+- 失败分类枚举 `Timeout / Http4xx / Http5xx / BadPayload / PluginFail / JsError`，便于 UI 展示与统计。
+
+**接入播放**
+
+- `PlaybackService.prioritizeSites`：在现有「失败冷却」之后追加健康排序：
+  `OK(按延迟升序) → UNKNOWN → SLOW → DEAD`；`DEAD` 不删除，只在 `OK/UNKNOWN` 全空时才参与（避免整仓失效时无源可用）。
+- 冷却与体检合并：`failures` 记录实时失败；体检结果只做排序偏好，不替代冷却。
+- 已有 `contest(...)` 并行探测不变。
+
+**UI（`TvBoxConfigScreen` 线路管理）**
+
+- 每条站点行右列显示状态点 + 延迟（`● 128ms` / `● 超时` / `— 未检测`）。
+- 顶部按钮「体检全部」+ 单行「检测」；体检中显示进度（x/N）。
+- 汇总：「可用 62 · 慢 8 · 失效 5」。
+
+**验收**
+
+- 导入一份 40 站配置 → 自动体检 → 10s 内出结果（并发 4，8s 超时上限）；不阻塞首页/播放。
+- 关闭其中 3 个源（抓包/改 DNS 模拟）→ 体检后它们标 `DEAD`，`candidates` 排序掉到最后；全部 `OK` 源失败时仍会尝试 `DEAD` 源。
+- 体检过程中退出页面不崩溃、不泄漏插件进程。
+
+### 4.2 「我的网盘」扩展：UC → 阿里（真正自有的 4K 源）
+
+把「登录 → 浏览/转存 → 直链播放 → 选集」从夸克扩到更多网盘，形成自有 4K 闭环，和 `csp_Quark` 同一套模式。
+
+**抽象**（只描述接口，具体实现放独立文件，避免动上游）：
+
+```kotlin
+// tvbox/cloud/CloudProviderBackend.kt（新接口）
+interface CloudProviderBackend {
+    val provider: CloudDriveProvider
+    fun listOwn(pdirFid: String): List<CloudFile>
+    fun searchShares(query: String, page: Int): List<ShareHit>
+    fun inspectShare(resourceId: String): ShareListing        // 只读列目录，不转存
+    fun saveShare(shareUrl: String, pwdId: String): List<String> // 按需转存
+    fun locateSaved(pwdId: String, shareUrl: String): CloudTarget
+    fun resolvePlay(fid: String): CloudPlay                    // 直链 + headers + 候选清晰度
+}
+```
+
+- `QuarkBackend`：包装现有 `QuarkShareKit` / `QuarkSavedLocator` / 插件侧 `QuarkClient` 逻辑（抽公共或插件内复用）。
+- `UcBackend`（**优先做**）：UC 与夸克同为 `__pus/__puus` 体系，分享页与驱动接口同源，改 base host + 端点的成本最低；`CloudDriveAuth` 已有 UC 扫码。`CloudDriveScopes` 已有 UC cookie 注入。
+- `AlipanBackend`（**评估后做**）：已有 refresh token 扫码与 `PanConfigCloud` 注入；阿里分享转存的官方接口限制多且易变，先做「列自己网盘 + 取直链」，分享搜索/转存确认可行再接。**115/百度不做**（风控严、限速、封号风险，调研结论）。
+- 盘搜：`PanSouSearch` 返回结果按 provider 过滤，命中 UC/阿里就走对应 backend；`WpzSouSearch` 的 `provider` 参数已有，扩展即可。
+- 插件侧：`quark-spider` 泛化为按 `ext.provider`（`quark`/`uc`）选择后端，类名保持 `csp_Quark`（或新增 `csp_MyUc`）；`quark-saved.json` 按 provider 分文件（`uc-saved.json`）。
+- 入口：`ui/MyQuarkScreen.kt` 泛化为多网盘（或新增一个「我的网盘」入口：夸克 / UC / 阿里三张卡，未登录点扫码）。
+
+**验收**
+
+- UC 扫码登录 → 「我的网盘」浏览目录 → 选片 → 转存 → 直链播放（≥720p 实测）→ 选集/续播；线路面板「UC 网盘」手动项可选中并记住（复用 `manualOnly`）。
+- 盘搜搜到 UC 分享 → 详情取链可播；未登录时给扫码提示，不阻塞其他源。
+- 夸克链路不回归（改的是抽象边界，不是重写）。
+
+### 4.3 直播源治理（测活 + 延迟排序 + 失效隐藏 + 定时刷新）
+
+**探测**
+
+- 新文件 `tvbox/LiveHealth.kt`：对解析后的 `LivePlaylist` 每条频道逐个 URL 做「首包探测」：
+  - 请求首个分片/播放列表，`Range: bytes=0-1023`，超时 4s，并发 8（低端设备 4）。
+  - 只对 m3u8/直链做 GET 首包（HEAD 很多源不支持）；200/206 且有数据 → 记录 TTFB。
+  - 频道有多条 URL 时：保留全部，按（可用 → TTFB 升序）排序，标 `dead=true` 的放最后。
+- 结果写进 `LiveSourceEntry` 的缓存快照（`LiveSourceStore.updateCounts` 旁加 `health` 字段或独立 `live-health.json`），TTL 6 小时。
+- 全频道都失效的源：保留不删，UI 标「已失效」并提示重新导入/更新。
+
+**刷新**
+
+- 手动「更新并检测」；可选设置项「每日自动检测」（默认关，仅 WiFi）。
+- 解析仍走 `LivePlaylistParser`，支持 m3u 的 `tvg-logo` / `group-title` / `tvg-id`（检查现有字段，缺的补上），EPG 沿用 `LiveGuide`。
+- 不预置第三方直播清单；内置 `CctvChannels.source` 同样跑测活，死的央视线路自动隐藏。
+
+**UI（`LiveScreen` / `ProgrammePanel`）**
+
+- 频道列表只显示「至少有一条活线」的频道（可切「显示全部」）；分组统计「可用/失效」。
+- 源管理页显示每条源：频道数、可用数、上次检测时间、延迟中位数。
+
+**验收**
+
+- 导入一份含 600 频道的 txt（zbds 实测样本）→ 测活 60s 内完成（并发 8）→ 死链不展示；某频道主线路断掉后自动切到排序第二的线路。
+- 检测中断/退出页面不崩溃；耗流可控（只取首包）。
+
+### 4.4 抗干扰 HTTP 层（吸收 CatVodSpider-standalone 的做法）
+
+新增 `net/ResilientHttp.kt`（App 侧）与 `quark-spider` 内同名精简版（插件不能依赖 App 实现）：
+
+1. **多 IP 竞速**：对目标 host 一次解析全部 A 记录，首包超时 1.5s 时换下一个 IP 重试（记忆优胜 IP，5 分钟 TTL）；应对运营商 DNS 污染与单 IP 偶发不可达。
+2. **多备用域名**：配置 `hosts` 列表（如盘搜域名、夸克/UC API host 的备用域名），主域连续失败 2 次后切备用，1 小时后回探主域。
+3. **首包超时 + 整体超时分离**：连接/首包 5–8s，整体按接口设；避免「连上了但一直不回包」拖死（standalone 重点解决的 Cloudflare/WAF 挂起问题）。
+4. **响应头 Cookie 合并**：沿用现有 `mergeCookies`；再加「Set-Cookie 多值逐个处理、按 name 覆盖」的健壮性测试。
+5. **缓存分层**：搜索级（60s）、详情级（5min）、直链级（现有 `playCache`，TTL 按过期时间）；避免重复打第三方接口触发风控。
+6. 复用现有 OkHttp 连接池不另起一套；仅把上述策略做成拦截器/包装工具，对业务透明。
+
+**验收**：构造「主域超时 / 单 IP 不可达 / 慢响应 12s」三种故障注入，请求在预算内自动切换成功；正常路径延迟无明显增加（<50ms）。
+
+### 4.5 4K 偏好与网盘直连体验
+
+1. **画质偏好**（`storage/PlaybackPreferences` 增加开关「网盘原画优先」，默认开）：
+   - `candidates` 排序时：`tvbox:quark` 等网盘源（含未来 UC/阿里）+ 站点 `name` 带 `4K/蓝光/原画` 的权重提前；用户可关。
+   - `quark-spider` 的 `playerContent` 返回时优先最高档（现有逻辑保留）；若扩展多档清晰度（见下），`Playback.qualities` 可切换。
+2. **原画失败降级转码**（借鉴 tvbox-desktop）：`resolvePlay` 得到原画直链后，若 30s 内首帧失败/403/412，自动换转码流（`transcode` 参数）重试一次，并记住「此片降级」，下次直接转码。
+3. **转存防爆盘**：`quark-saved.json` 现在只记 `pwdId → fid`，没有容量概念。补：
+   - 记录每个已转存目标的 `savedAt / sizeBytes / dirName`；设置里可配「转存目录名（默认 `PandaTV`）」与「上限（默认 50 个 / 或按大小）」。
+   - 超限按 FIFO 删除网盘里对应文件/目录（调用现有 delete API；需插件侧实现），并清理缓存记录。删除前给一次确认弹窗。
+   - 注意：**不动用户自己网盘里非本 App 转存的文件**（只删记录在案的）。
+4. **本地代理透传请求头**（评估项）：ExoPlayer 的 `DefaultHttpDataSource` 目前通过 `Playback.headers` 下发 Cookie/Referer/UA；若后续遇到只认特定请求头组合的 CDN，再评估本地代理（`127.0.0.1`）透传，不提前做。
+
+**验收**：模拟原画 403 → 自动转码出画面且提示「已切换流畅」；转存 50+ 后新增一个自动清理最旧的并提示；删除后我的网盘里确实少了一项、缓存同步清掉。
+
+### 4.6 插件兼容性（对齐 FongMi 12 月新版 + 兼容回归）
+
+- 对一遍 `TvBoxSpiderRuntime` / `Spider.java` 接口与 FongMi 12 月的变更（删 legacy file spiders、QuickJS SDK 更新、`playId` 字段）；缺的接口方法补到我们 `com.github.catvod.crawler.Spider` 的兼容层里（只加不改）。
+- 做「外部插件兼容性回归」：
+  - 用测试桩 JAR 验证：`init / homeContent / categoryContent / searchContent / detailContent / playerContent` 六个入口全部可调、`ext` 传入正确、返回 `url/header/headers/format` 能被 `parsePlayPayload` 消费。
+  - 拿公开的 `custom_spider.jar`（FongMi）在隔离环境做一次「能否加载 + 绑定站点」的 dry-run，不加载任何内容源。
+- 凭证：确认 `SpiderContext.syncCloud` 注入的 `.uc` / `.aliyun` 与 FongMi 系插件（`csp_MyUc` / `csp_MyAli`）期望的文件名/键一致（现有 `legacyKeys` 已有 UC/ALI/BAIDU，对照一下 `SpiderCloudFiles` 写的文件名是否齐全）。
+- 信任与隔离沿用现有：未审批 JAR 不自动加载、独立进程、`shareCloud` 单独授权。
+
+**验收**：兼容性测试清单全绿；一份含 `csp_MyQuark` 的公开配置导入后，`init` 成功、`searchContent` 返回非空（登录后），失败时给出明确错误而非闪退。
+
+---
+
+## 五、分期与验收汇总
+
+| 阶段 | 内容 | 改动面 | 验收 |
+|---|---|---|---|
+| **Phase 1** | §4.1 源体检 + §4.3 直播治理 | 新增 `SourceHealthStore.kt` / `LiveHealth.kt`；`TvBoxConfigScreen` / `LiveScreen` UI；`PlaybackService.prioritizeSites` 小改；`LiveSourceStore` 加 health | 40 站体检 10s 内出结果并影响排序；600 频道测活 60s 内完成、死链隐藏 |
+| **Phase 2** | §4.2 我的网盘：UC → 阿里（评估） | 新增 `cloud/` 抽象与 `UcBackend`；`MyQuarkScreen` 泛化；`PanSouSearch` 多 provider；插件 `ext.provider` | UC「登录→浏览→转存→直链→选集」全通；夸克不回归 |
+| **Phase 3** | §4.4 抗干扰 HTTP + §4.5 4K 偏好/降级/清理 | 新增 `net/ResilientHttp.kt`、插件侧精简版；`PlaybackService` 权重；`quark-spider` 清理与降级 | 故障注入自动切换；原画 403 自动转码；转存超限自动清理 |
+| **Phase 4** | §4.6 插件兼容性回归 | `Spider` 兼容层小补；测试桩 | 六个入口 + `parsePlayPayload` 全绿 |
+
+依赖：Phase 1 无外部依赖可立即做；Phase 2 起在 Phase 1 的 `SourceHealth` 上展示网盘源状态；Phase 3 的插件改动需重打 `quark-spider.jar`。
+
+---
+
+## 六、风险与合规
+
+| 风险 | 应对 |
+|---|---|
+| 版权/合规：预置或搬运第三方采集站/直播源 | **不预置**；所有第三方源由用户自行导入；我们只提供解析、测活、排序工具；官方远程清单只放自己维护/合法的源 |
+| 体检会访问第三方站点 | 只在 WiFi 或手动触发；限并发与超时；频控（同站 10 分钟内不重复探测）；结果只本地存 |
+| 插件执行任意代码 | 沿用 `SpiderJarTrust` 审批 + 独立进程 + `shareCloud` 单独授权；不自动加载未审批 JAR |
+| 网盘风控/封号 | 提示用户仅用自己账号、勿多线程/多设备共享；转存清理只删自己记录在案的目录 |
+| 第三方接口变动（UC/阿里/盘搜） | backend 抽象隔离 + 健康状态可观测；坏一个不影响其他 |
+| 体检拖慢导入/播放 | 体检异步、可取消、不阻塞主流程；`prioritizeSites` 只读本地缓存不现场探测 |
+| 上游同步冲突 | 新增文件为主；`PlaybackService`/`TvBoxConfigScreen` 改动点记入 `MERGE-UPSTREAM.md` |
+
+---
+
+## 七、待确认（拍板后开 Phase 1）
+
+1. **源体检触发**：导入后自动体检一次 + 手动按钮？（推荐：是）还是只手动？
+2. **我的网盘扩展顺序**：先 UC 后阿里？（推荐：是；115/百度按调研结论不做）
+3. **直播测活频率**：只手动「更新并检测」，还是默认每日一次（仅 WiFi）？（推荐：默认手动 + 可选每日）
+4. **画质偏好**：网盘原画优先默认开还是关？是否放设置项？（推荐：默认开、可关）
+5. **转存清理上限**：默认 50 条 / 按容量，是否可配？删除前是否每次确认（推荐首版每次确认）？
+6. **文档拆分**：Phase 1 确认后是否把 §4.1 / §4.3 拆成独立实施单（像 `DESIGN-夸克作为源.md` 那样）？
+
+---
+
+## 八、涉及文件清单（预估）
+
+**新增（预计）**
+- `tv/app/src/main/java/app/panda/tv/tvbox/SourceHealthStore.kt`
+- `tv/app/src/main/java/app/panda/tv/tvbox/SourceHealthProbe.kt`
+- `tv/app/src/main/java/app/panda/tv/tvbox/LiveHealth.kt`
+- `tv/app/src/main/java/app/panda/tv/tvbox/cloud/CloudProviderBackend.kt`（+ `UcBackend.kt` 等，Phase 2）
+- `tv/app/src/main/java/app/panda/tv/net/ResilientHttp.kt`（Phase 3）
+- `tv/quark-spider/.../ResilientHttp.kt`、`cloud/UcClient.kt`（Phase 2/3）
+
+**修改（尽量小锚点，逐条记 `MERGE-UPSTREAM.md`）**
+- `playback/PlaybackService.kt`：`prioritizeSites` 读 health；候选权重（Phase 3）
+- `tvbox/TvBoxConfigScreen.kt`：体检按钮 / 状态点 / 汇总
+- `tvbox/LiveSourceStore.kt`、`ui/LiveScreen.kt`、`ui/ProgrammePanel.kt`：健康字段、失效隐藏
+- `ui/MyQuarkScreen.kt`、`CloudDriveScreen.kt`：多网盘入口（Phase 2）
+- `tvbox/PanSouSearch.kt`：多 provider（Phase 2）
+- `tvbox/SpiderCloudFiles.kt` / `SpiderContext.kt`：对齐 FongMi 凭证文件名（Phase 4，如有缺口）
+- `tv/quark-spider/.../QuarkClient.kt`、`Quark.kt`：`provider` 参数、转存清理、降级（Phase 2/3）
+
+---
+
+## 九、调研来源（仅参考，不引入为默认源）
+
+- FongMi/CatVodSpider — https://github.com/FongMi/CatVodSpider
+- CatVodSpider-standalone — https://github.com/gongchuang1089/CatVodSpider-standalone
+- 柒豪 4K.json — https://github.com/SauronLi/TVConfig
+- 牛虎 tvbox — https://github.com/niubihu1/tvbox
+- 聚合参考：jovian-zhibai/tvbox-sync-config、Lightconer/tvbox-ysc-config、ReneT3/tvbox-ysc-config、YiMing918/ym-tvbox、25175/tvyuan、lebond2021/mediasources
+- 直播参考：Qingyxiong/live-sources、Lightconer/TVBox-Sources、mymsnn/DailyIPTV、Guovin/iptv-api、live.zbds.top
+- 网盘直连体验参考：Guobamao/tvbox-desktop
