@@ -40,7 +40,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = UIColor(red: 14.0 / 255.0, green: 13.0 / 255.0, blue: 11.0 / 255.0, alpha: 1.0)
+    view.backgroundColor = UIColor(red: 11.0 / 255.0, green: 12.0 / 255.0, blue: 15.0 / 255.0, alpha: 1.0)
     startServerAndLoadWebView()
   }
 
@@ -66,7 +66,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     do {
       _ = try server.start()
     } catch {
-      showBootError(error.localizedDescription)
+      showBootError()
       return
     }
     self.proxyServer = server
@@ -169,19 +169,19 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     }
   }
 
-  private func showBootError(_ message: String) {
+  private func showBootError(_ message: String = "Panda 启动失败") {
     if let existing = bootErrorLabel {
-      existing.text = "Panda 启动失败：\(message)"
+      existing.text = message
       view.bringSubviewToFront(existing)
       return
     }
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.textColor = UIColor(red: 239.0 / 255.0, green: 234.0 / 255.0, blue: 226.0 / 255.0, alpha: 1.0)
+    label.textColor = UIColor(red: 246.0 / 255.0, green: 247.0 / 255.0, blue: 250.0 / 255.0, alpha: 1.0)
     label.font = .systemFont(ofSize: 15)
     label.numberOfLines = 0
     label.textAlignment = .center
-    label.text = "Panda 启动失败：\(message)"
+    label.text = message
     view.addSubview(label)
     bootErrorLabel = label
     NSLayoutConstraint.activate([
@@ -208,15 +208,15 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-    if (error as NSError).code != NSURLErrorCancelled { showBootError(error.localizedDescription) }
+    if (error as NSError).code != NSURLErrorCancelled { showBootError() }
   }
 
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-    if (error as NSError).code != NSURLErrorCancelled { showBootError(error.localizedDescription) }
+    if (error as NSError).code != NSURLErrorCancelled { showBootError() }
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-    showBootError("页面进程已停止，请重新打开应用。")
+    showBootError("请重新打开 Panda")
   }
 
   func webView(
