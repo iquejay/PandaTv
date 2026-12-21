@@ -4,6 +4,7 @@ import android.content.Context
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,7 +33,17 @@ internal class QuarkClient(private val context: Context) {
 
     class NotLoggedIn : IllegalStateException("请先到云盘页扫码登录夸克网盘")
 
+    // 转链服务（wpzsou）严格校验 Content-Type 必须为精确的 application/json；
+    // OkHttp 的 String.toRequestBody() 会自动追加 "; charset=utf-8"，且 BridgeInterceptor 用 body.contentType() 覆盖 header，
+    // 因此统一用自定义 RequestBody 精确返回（与原生 PanSouSearch 一致）。
     private val jsonMedia = "application/json".toMediaType()
+
+    private fun exactJson(text: String): RequestBody = object : RequestBody() {
+        override fun contentType() = jsonMedia
+        override fun writeTo(sink: okio.BufferedSink) {
+            sink.writeString(text, Charsets.UTF_8)
+        }
+    }
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
@@ -96,7 +107,7 @@ internal class QuarkClient(private val context: Context) {
         val body = JSONObject().put("resourceId", resourceId).put("provider", "quark").toString()
         val jobText = postRaw(
             "https://wpzsou.com/api/transfers",
-            body.toRequestBody(jsonMedia),
+            exactJson(body),
             mapOf("User-Agent" to UA_BROWSER, "Content-Type" to "application/json", "Cache-Control" to "no-store"),
         )
         val jobId = JSONObject(jobText).optString("jobId")
@@ -376,7 +387,7 @@ internal class QuarkClient(private val context: Context) {
             .header("Referer", "https://pan.quark.cn/")
             .header("Origin", "https://pan.quark.cn")
             .header("Content-Type", "application/json")
-            .post(body.toRequestBody(jsonMedia))
+            .post(exactJson(body))
             .build()
         val root: JSONObject
         val playCookie: String
@@ -411,7 +422,7 @@ internal class QuarkClient(private val context: Context) {
         val cookie = cookie()
         return postRaw(
             withDt(path),
-            jsonBody.toRequestBody(jsonMedia),
+            exactJson(jsonBody),
             mapOf(
                 "User-Agent" to UA_BROWSER,
                 "Cookie" to cookie,
@@ -431,8 +442,9 @@ internal class QuarkClient(private val context: Context) {
         val builder = Request.Builder().url(url)
         for ((k, v) in headers) builder.header(k, v)
         client.newCall(builder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) error("HTTP ${resp.code}")
-            return resp.body?.string().orEmpty()
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) error("HTTP ${resp.code} ${text.take(160).replace('\n', ' ')}")
+            return text
         }
     }
 
@@ -440,8 +452,9 @@ internal class QuarkClient(private val context: Context) {
         val builder = Request.Builder().url(url).post(body)
         for ((k, v) in headers) builder.header(k, v)
         client.newCall(builder.build()).execute().use { resp ->
-            if (!resp.isSuccessful && resp.code != 202) error("HTTP ${resp.code}")
-            return resp.body?.string().orEmpty()
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful && resp.code != 202) error("HTTP ${resp.code} ${text.take(160).replace('\n', ' ')}")
+            return text
         }
     }
 

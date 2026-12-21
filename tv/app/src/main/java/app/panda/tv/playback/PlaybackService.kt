@@ -2250,7 +2250,10 @@ class PlaybackService(
                 if (permitReleased.compareAndSet(false, true)) customSearchLimiter.release()
             }
             val asked = catalogueClock()
-            val deadline = asked + catalogueTimeoutMs.toLong()
+            // 内置夸克源要「转链任务轮询 + 只读列目录」，9s 通用预算不够（尤其插件进程冷启动）；
+            // 仅对手动选中的夸克放宽，其余源保持原预算。
+            val searchBudgetMs = if (routeIdOf(sourceKey) == BUILTIN_QUARK_SITE_KEY) QUARK_SEARCH_MS else catalogueTimeoutMs.toLong()
+            val deadline = asked + searchBudgetMs
 
             suspend fun <T> runCustomCall(remainingMs: Long, block: () -> T): T {
                 if (remainingMs <= 0L) throw IllegalStateException("片源响应超时")
@@ -2669,6 +2672,7 @@ class PlaybackService(
     companion object {
         private const val REACH_MS = 10_000L
         private const val QUARK_REACH_MS = 30_000L
+        private const val QUARK_SEARCH_MS = 45_000L
         private const val QUARK_PLAY_PLUGIN_TIMEOUT_MS = 30_000L
         private const val FIRST_SEGMENT_MS = 25_000L
         private const val LIVE_MAX = 8

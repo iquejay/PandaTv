@@ -125,3 +125,19 @@ C 类里 `PlayerScreen` 的 bypass 改动是主要功能，PR 时重点说明其
 
 - 回退方式：删掉 `manualOnly` 相关分支即可回到上游行为；插件本体与这些锚点解耦（`tv/quark-spider/` 为独立模块）。
 - `PlayerScreen` 本轮未改；Phase 3 删 bypass 时一并清理。
+
+---
+
+## 八、模拟器验证修复（2026-12-21）
+
+> 电视离线，用 Android 模拟器（Pixel_API_30，Android 11）安装 `app-debug.apk` 验证 Phase 1，顺带修了 3 个真机同样会遇到的问题。
+
+| 文件 | 改动 | 原因 | 上游冲突风险 |
+|---|---|---|---|
+| `tv/quark-spider/.../QuarkClient.kt` | 新增 `exactJson()` 自定义 `RequestBody`（`contentType()` 精确返回 `application/json`），替换全部 `toRequestBody(jsonMedia)`；HTTP 错误信息带响应正文前缀（截 160 字） | OkHttp 的 `String.toRequestBody` 会追加 `; charset=utf-8` 且 `BridgeInterceptor` 用 body.contentType() 覆盖 header，WPZSOU `/api/transfers` 严格校验 `application/json`，原写法必返 415 `TRANSFER_INVALID_REQUEST` | 无（插件独立模块） |
+| `tvbox/TvBoxPluginProcess.kt` | `connected()` 绑定插件进程等待 5s → 15s | 冷启动（模拟器/低端盒子首次绑定）实测 >5s，首次选源直接报「TVBox 插件进程未就绪」 | 低（1 行常量） |
+| `playback/PlaybackService.kt` | `querySite()` 搜索预算：`tvbox:quark` 用 `QUARK_SEARCH_MS = 45_000`，其余源保持 `catalogueTimeoutMs(9s)` | 夸克要「转链任务轮询 + 只读列目录」，9s 预算下插件冷启动后只剩 1s | 低（逐源判断 2 行） |
+
+- 模拟器实测：启动 → 设置 → 线路与直播 / 手机管理二维码（`http://10.0.2.15:9979/`）→ 自动源播放正常；注入测试夸克凭证后线路面板出现「夸克网盘」手动项，选中后日志确认走 `tvbox:quark` → 插件进程执行 `searchContent`/`detailContent`。
+- 未验证：转存 → 定位 → 取链 → 出画面（需真实夸克登录态；测试凭证只能走到 `detailContent`）。真机开机后按 `DESIGN-夸克作为源.md` §5 继续。
+- 回退：三处都是局部常量/请求体改动，可单独回退。

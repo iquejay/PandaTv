@@ -144,7 +144,8 @@ internal class TvBoxPluginProcess(private val context: Context, private val chan
             bound = context.bindService(Intent(context, TvBoxPluginService::class.java), connection, Context.BIND_AUTO_CREATE)
             if (!bound) throw IOException("无法连接 TVBox 插件进程")
         }
-        val deadline = SystemClock.elapsedRealtime() + 5_000L
+        // 冷启动（低端盒子/模拟器首次绑定）可能超过 5s，放宽到 15s，避免首次选源直接失败。
+        val deadline = SystemClock.elapsedRealtime() + 15_000L
         while (true) {
             binder?.takeIf { it.isBinderAlive }?.let { return@synchronized it }
             val remaining = deadline - SystemClock.elapsedRealtime()
