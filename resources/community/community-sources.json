@@ -1,7 +1,7 @@
 {
   "version": 1,
   "updatedAt": "2026-12-22",
-  "note": "社区公开分享的第三方源清单（仅供手动添加，不随 App 打包）。status 由使用者维护：untried=未试/enabled=启用中/disabled=手动禁用/dead=已失效。2026-12-22 通过系统 python 做了 HTTP 直连体检，并在小米电视挂载 5 个可达源（见各条 notes）。",
+  "note": "社区公开分享的第三方源清单（仅供手动添加，不随 App 打包）。status 由使用者维护：untried=未试/enabled=启用中/disabled=手动禁用/dead=已失效。2026-12-22 通过系统 python 做了 HTTP 直连体检，并在小米电视挂载 5 个可达源（见各条 notes）。 站点级体检见 community-health-report.json（health_check.py 生成，独立文件）。",
   "entries": [
     {
       "id": "xhz-4k",
@@ -12,7 +12,7 @@
         "4K",
         "单仓"
       ],
-      "notes": "4K 专仓；同站另有单仓 xhztv.top/xhz、多仓 xhztv.top/dc | HTTP 200，电视已挂载为第2顺位，解析出站点",
+      "notes": "4K 专仓；同站另有单仓 xhztv.top/xhz、多仓 xhztv.top/dc | HTTP 200，电视已挂载为第2顺位，解析出站点 | 站点级体检: 53站/ok3/fail11/插件39",
       "status": "enabled",
       "lastChecked": "2026-12-22"
     },
@@ -38,7 +38,7 @@
         "4K",
         "单仓"
       ],
-      "notes": "12-18 调研时记录可用 | HTTP 200，电视已挂载为第3顺位；含 spider.jar 待授权",
+      "notes": "12-18 调研时记录可用 | HTTP 200，电视已挂载为第3顺位；含 spider.jar 待授权 | 站点级体检: 46站/ok11/fail1/插件34",
       "status": "enabled",
       "lastChecked": "2026-12-22"
     },
@@ -96,7 +96,7 @@
         "综合",
         "单仓"
       ],
-      "notes": "另有 http://肥猫.net/ | HTTP 200，电视已挂载为第4顺位；含 spider.jar 待授权",
+      "notes": "另有 http://肥猫.net/ | HTTP 200，电视已挂载为第4顺位；含 spider.jar 待授权 | 站点级体检: 40站全插件站(需App授权)",
       "status": "enabled",
       "lastChecked": "2026-12-22"
     },
@@ -109,7 +109,7 @@
         "综合",
         "单仓"
       ],
-      "notes": "HTTP 200，电视已挂载为第5顺位；含 spider.jar 待授权",
+      "notes": "HTTP 200，电视已挂载为第5顺位；含 spider.jar 待授权 | 站点级体检: 234站(前60全插件站)",
       "status": "enabled",
       "lastChecked": "2026-12-22"
     },
@@ -122,7 +122,7 @@
         "综合",
         "单仓"
       ],
-      "notes": "HTTP 200，电视已挂载为第6顺位；含 spider.jar 待授权",
+      "notes": "HTTP 200，电视已挂载为第6顺位；含 spider.jar 待授权 | 站点级体检: 62站/ok7/fail15/插件38",
       "status": "enabled",
       "lastChecked": "2026-12-22"
     },

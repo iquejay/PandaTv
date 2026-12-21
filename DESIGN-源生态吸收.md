@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21
 - 分支：在 `feature/quark-as-source` 起草；实施时按 Phase 切分支
-- 状态：§七 已全部拍板（2026-12-21 按推荐项）；**Phase 1（§4.0 / §4.1 / §4.3）已实现，`:app:assembleDebug` 通过、全量 328 单测通过；源治理/源体检/直播测活已在模拟器与小米电视真机验证**（见 §10.4）。**夸克源端到端未通过**：真机仅验证到「线路面板出现夸克网盘 + 插件进程启动 + 搜分享/详情聚合」，取链失败后回退，未出夸克画面（需有效分享资源才能验收）。Phase 2–4 未开工
+- 状态：§七 已全部拍板（2026-12-21 按推荐项）；**Phase 1（§4.0 / §4.1 / §4.3）已实现，`:app:assembleDebug` 通过、全量 328 单测通过；源治理/源体检/直播测活已在模拟器与小米电视真机验证**（见 §10.4）。**夸克源端到端未通过**：真机仅验证到「线路面板出现夸克网盘 + 插件进程启动 + 搜分享/详情聚合」，取链失败后回退，未出夸克画面（需有效分享资源才能验收）。账号历史资源已出画面（App 原生 bypass，见 §10.5）；插件 `own:` 分支数据链路已用真机凭证验证通过，但 GUI 端到端未验收（见 §10.6）。社区源已补做站点级体检（ok21/fail27/插件站211，见 §10.6）。Phase 2–4 未开工
 - 前置：`bf296a9` Phase 1 自研夸克插件 `csp_Quark` + 内置源接入
 - 调研：2026-12-21 对网上 4K/高清插件、直播源、影视源的公开调研（见 §九）
 
@@ -407,3 +407,28 @@ interface CloudProviderBackend {
 - **夸克插件新增 `own:` 分支（代码已实现，编译进 dex，未真机单独验收）**：用户要「夸克源也要支持历史已有的」。在 `QuarkClient` 加 `searchOwn`（自己网盘按名搜索，深度≤3、最多 120 目录）、`inspectOwn`（目录/文件 → 剧集表）、`playOwn`（fid 直接取链，跳过转存）；`Quark.kt` 的 `searchContent` 把自己的网盘结果放前面（`vod_id=own:<fid>|<b64名称>|<是否目录>`），`detailContent` 产出 `qko|<fid>|...` 播放串，`playerContent` 识别 `qko` 走 `playOwn`。`:app:assembleDebug` 通过，APK 内 `quark-spider.jar` 的 dex 含 `searchOwn/playOwn/qko`；全量单测仍 328/328。**注意**：此分支依赖「播放页剧名 = 网盘文件名」触发，真机端到端未单独跑（当前播放页剧名是云初令/以他人之名，与网盘资源不匹配）；历史资源出画面走的是 App 原生 bypass 路径，非此插件分支。
 - **社区源挂载（2026-12-22 00:51–00:55）**：用系统 python 对清单里 6 个非 GitHub 的影视配置地址做 HTTP 直连体检——5 个 200（小盒子4K、夏夏影视4K、肥猫、老刘备、小马），欧歌4K 连接重置、巧技 DNS 失败、饭太硬中文域名未转码。把 5 个可达源构造 `tvbox-routes.json` 写入电视（停 App 后 `adb push` + `run-as cp`，直写文件因 run-as shell 权限受限）：线路与直播页正确显示第2~6顺位（夏夏/肥猫/老刘备/小马标注「待授权插件」，因配置引用 spider.jar/JS）。源体检页识别出 **384 个点播站点**（社区源被解析展开），单站检测「爱看（官方）」→ `OK · 1301ms` 落盘 `tvbox-source-health.json`，证明体检链路对挂载后的站点可用。`community-sources.json` 已更新 8 条 status/lastChecked（5 enabled、2 dead、1 untried）。relay 频繁掉线导致部分 UI 抓取失败，但操作本身生效（结果文件可查）。
 - **诚实结论**：夸克源「公开分享搜索→取链」端到端仍未通过（分享失效），但**账号历史资源可播已拿到出画面截图**；社区源已实际挂载并解析出站点、单站体检可用，未跑「体检全部」批量。
+
+### 10.6 own: 分支链路验证 + 社区源站点级体检（2026-12-22 01:05–01:35）
+
+**① 夸克插件 own: 分支——真机凭证驱动的链路验证（非 GUI 端到端）**
+
+- 先校正一个事实：真机 APK（00:35 构建 / 00:37 安装）**已含** `own:` 分支。解包 `assets/quark-spider.jar` 的 `classes.dex`，`strings` 可见 `searchOwn / inspectOwn / playOwn / qko|`；此前"安装早于提交故不含"的判断有误（git commit 时间晚于代码写入时间）。
+- 尝试 GUI 触发失败并定位到根因：PandaTv 搜索页走 `TitleSearchIndex`（本地/豆瓣内容库）+ 豆瓣 `search/movie`，**不搜网盘文件**；用全拼 `laizixingdeni`、首字母 `lxzndn` 搜《来自星星的你》均返回"没有找到相关内容"。而"我的夸克"里该片的播放器是 App 原生 bypass（无线路面板），无法手选夸克源。=> **本 App 的 GUI 无法把播放页剧名设为纯网盘文件名，故 GUI 端到端触发 `own:` 分支在当前产品形态下不可行**。
+- 改用真机凭证驱动链路验证：从电视插件进程 `tvbox-plugin-data/.../cache/TV/.quark` 导出真实 ctoken（账号「萌菇凉123」），用 `tv-verify/own_branch_check.py` 复刻 `QuarkClient` 的 own 链路：
+  1. `file/sort` 列根目录 → 命中 `来自星星的你 (2013)【2025-04-09】`（fid 前缀 d4654580…）；
+  2. 递归下钻 `来自星星的你 (2013)` → `Season 1`，聚合出 **11 个 mkv**（S01E01E02 …）；
+  3. `file/v2/play` 取首个文件直链 → **super / high / low 三档均可取**（`https://video-play-c-zb.drive.quark.cn/...`）。
+- **证据分级（如实）**：
+  - ✅ 已证明：`own:` 分支依赖的三段 API 链路在**真实账号数据**上全部返回有效数据（脚本 + 输出可复现）。
+  - ⚠️ 未证明：插件 `Quark.searchContent/detailContent/playerContent` 的 `own:` 分支在真机独立进程里被 GUI 调用并执行到出画面（受上述产品形态限制）。
+  - 结论：`own:` 分支**数据链路验证通过，GUI 端到端未验收**；不宣称"端到端通过"。
+
+**② 社区源站点级体检（从 HTTP 可达性细化到站点级）**
+
+- 新增独立工具 `resources/community/health_check.py`（不进 APK）：下载每个影视配置 → 展开 `sites[]` → 逐站点 `?wd=来自星星的你&ac=vod` 探测，结果写 `resources/community/community-health-report.json`（独立文件，不覆盖清单、不自动改 status）。
+- 修复配置解析：JSON5 `//` 注释、尾随逗号、UTF-8 BOM、JSON 裸控制字符（`strict=False`）、中文域名 IDNA（饭太硬）。
+- 结果（2026-12-22 01:26，每源上限 60 站）：4 个配置可取，合计探测 **ok 21 / fail 27 / skip-plugin 211**。
+  - 小盒子4K 53 站（ok3/fail11/插件39）、夏夏4K 46 站（ok11/fail1/插件34）、小马 62 站（ok7/fail15/插件38）、老刘备 234 站（前60全插件站）、肥猫 40 站（全插件站）。
+  - 欧歌4K/巧技 配置不可取（连接重置/DNS）；柒豪/牛虎/高天流云/饭太硬为仓库地址或中文域名，需手动取 raw（README 已说明）。
+  - `skip-plugin` 是 `csp_*`/JS/需 jar 站点，纯 HTTP 无法判定，须在 App 内授权后由源体检页检测（此前已验证单站 OK·1301ms）。
+- 报告**只记录、不预置、不自动禁用/移除**；失效站由使用者在 App「源体检」页自行处理。README 与 `community-sources.json` 的 notes 已同步摘要。
