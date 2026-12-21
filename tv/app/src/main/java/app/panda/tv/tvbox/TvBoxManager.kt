@@ -30,6 +30,10 @@ interface CustomRouteResolver {
     fun search(site: TvBoxSite, keyword: String, quick: Boolean = true): List<TvBoxVod>
     fun detail(site: TvBoxSite, vodId: String): TvBoxVod?
     fun play(site: TvBoxSite, flag: String, id: String): TvBoxPlayResult
+    /** `key` 是否指向「仅手动可选」的源（如内置夸克网盘）：自动模式不搜它，只有手动选中才放行。 */
+    fun isManualOnlySource(key: String): Boolean = false
+    /** 线路面板里追加展示的手动源（sourceKey to 显示名），只在已登录对应网盘时返回。 */
+    fun manualOnlySources(): List<Pair<String, String>> = emptyList()
 }
 
 /**
@@ -236,6 +240,31 @@ class TvBoxManager(
     override fun enabledRouteOrder(): List<String?> = routeStore.get().enabledRouteOrder
 
     override fun configuredCloudProviders(): Set<CloudDriveProvider> = cloudStore.all().keys
+
+    override fun isManualOnlySource(key: String): Boolean =
+        key == "tvbox:$BUILTIN_QUARK_SITE_KEY" || key.startsWith("tvbox:$BUILTIN_QUARK_SITE_KEY/")
+
+    override fun manualOnlySources(): List<Pair<String, String>> =
+        if (cloudStore.get(CloudDriveProvider.QUARK) != null) listOf("tvbox:$BUILTIN_QUARK_SITE_KEY" to "夸克网盘")
+        else emptyList()
+
+    /** 内置夸克网盘源：自研插件 csp_Quark（asset 内置 jar），不走 facat.json / routeStore。 */
+    private fun builtinQuarkConfig(): TvBoxConfig = TvBoxConfig(
+        sourceUrl = BUILTIN_QUARK_SCOPE,
+        pluginScope = BUILTIN_QUARK_SCOPE,
+        sites = listOf(
+            TvBoxSite(
+                key = BUILTIN_QUARK_SITE_KEY,
+                name = "夸克网盘",
+                type = 3,
+                api = "csp_Quark",
+                jar = BUILTIN_QUARK_JAR,
+                searchable = true,
+                crawlerKey = BUILTIN_QUARK_SITE_KEY,
+                manualOnly = true,
+            ),
+        ),
+    )
 
     override suspend fun loadActiveConfig(): TvBoxConfig? = loadActiveConfig(forceReload = false)
 
@@ -721,7 +750,7 @@ class TvBoxManager(
         }
         return synchronized(configurationLock) {
             if (routeStore.get() != state) return@synchronized null
-            runtime.activateConfigs(loaded)
+            runtime.activateConfigs(if (loaded.isEmpty()) loaded else loaded + builtinQuarkConfig())
             runtime.currentConfig()
         }
     }

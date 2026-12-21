@@ -15,6 +15,7 @@ import app.panda.tv.data.Taxonomy
 import app.panda.tv.net.PublicNetwork
 import app.panda.tv.state.SourceHealthStore
 import app.panda.tv.tvbox.BUILTIN_DRPY_ID
+import app.panda.tv.tvbox.BUILTIN_QUARK_SITE_KEY
 import app.panda.tv.tvbox.BUNDLED_DRPY_JS_API
 import app.panda.tv.tvbox.CloudDriveProvider
 import app.panda.tv.tvbox.CustomRouteResolver
@@ -1080,6 +1081,9 @@ class PlaybackService(
             val key = if (multiple) a.lineKey else a.source.key
             if (!seen.containsKey(key)) seen[key] = SourceOption(key, if (multiple) "${a.source.name} / ${a.line.name.ifEmpty { "默认" }}" else a.source.name)
         }
+        for ((key, name) in customRoutes?.manualOnlySources().orEmpty()) if (!seen.containsKey(key)) {
+            seen[key] = SourceOption(key, name)
+        }
         val list = seen.values.toList()
         val selectionKey = "${item.id}:${item.episodeKey(episode) ?: episode}"
         synchronized(lock) {
@@ -1090,7 +1094,7 @@ class PlaybackService(
 
     private suspend fun attempts(item: MediaItem, episode: Int, hints: WorkHints, complete: Boolean = false, from: String? = null): List<Attempt> {
         val single = hints.single ?: (item.type == MediaType.MOVIE)
-        val search = candidates(item, hints, complete)
+        val search = candidates(item, hints, complete, from = from)
         val candidates = search.items
         val lines = candidates.flatMap { it.lines }
         val key = item.episodeKey(episode)
@@ -1443,7 +1447,7 @@ class PlaybackService(
                         if (synchronized(cLock) { over }) return@launch
                         val reaching = probeScope.async { probe(entry.attempt, quality, entry.cancellation) }
                         try {
-                            val reached = withTimeout(REACH_MS) { reaching.await() }
+                            val reached = withTimeout(reachMs(entry.attempt.source.key)) { reaching.await() }
                             if (synchronized(cLock) { over }) return@launch
                             val source = entry.attempt.source.key
                             val candidate = reached.playback
@@ -1537,17 +1541,22 @@ class PlaybackService(
 
     private fun behindKey(itemId: String, sourceKey: String): String = "$itemId:$sourceKey"
 
+    /** 内置夸克源播放前要「首次转存 + 定位 + 取链」，放宽探测预算；其余源保持原值。 */
+    private fun reachMs(sourceKey: String): Long =
+        if (routeIdOf(sourceKey) == BUILTIN_QUARK_SITE_KEY) QUARK_REACH_MS else REACH_MS
+
     private suspend fun probe(
         attempt: Attempt,
         quality: Quality?,
         cancellation: MediaRequestCancellation,
-    ): Reached = withTimeout(REACH_MS) {
+    ): Reached = withTimeout(reachMs(attempt.source.key)) {
         if (cancellation.cancelled) throw CancellationException("请求已取消")
         val episode = attempt.target
         val source = attempt.source
         val rules = attempt.defaultRules ?: SourceRules.EMPTY
         if (episode.tvBoxSiteKey != null && customRoutes != null) {
-            return@withTimeout withTimeout(15_000L) resolveSpider@{
+            val pluginTimeout = if (routeIdOf(source.key) == BUILTIN_QUARK_SITE_KEY) QUARK_PLAY_PLUGIN_TIMEOUT_MS else 15_000L
+            return@withTimeout withTimeout(pluginTimeout) resolveSpider@{
                 val cfg = customRoutes.loadActiveConfig() ?: throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
                 val site = cfg.sites.firstOrNull { it.key == episode.tvBoxSiteKey }
                     ?: throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
@@ -1876,8 +1885,10 @@ class PlaybackService(
         }
     }
 
-    private suspend fun candidates(item: MediaItem, hints: WorkHints, complete: Boolean, preview: Boolean = false): CandidateSearch = withCurrentRoutes { version ->
-        val key = workKey(item, hints, version)
+    private suspend fun candidates(item: MediaItem, hints: WorkHints, complete: Boolean, preview: Boolean = false, from: String? = null): CandidateSearch = withCurrentRoutes { version ->
+        // 「仅手动」源（内置夸克网盘）不进自动目录缓存：单独命名缓存键，只在线路面板手动选中（from 命中）时按需搜索。
+        val manualFrom = from?.takeIf { customRoutes?.isManualOnlySource(it) == true }
+        val key = workKey(item, hints, version) + if (manualFrom != null) "|m:$manualFrom" else ""
         var start = false
         val lookup = synchronized(lock) {
             val now = catalogueClock()
@@ -1888,7 +1899,7 @@ class PlaybackService(
         }
         if (start) searchScope.launch {
             try {
-                val result = searchCandidates(item, hints, lookup, preview = { items ->
+                val result = searchCandidates(item, hints, lookup, from = manualFrom, preview = { items ->
                     lookup.preview.complete(CandidateSearch(items, pending = true, version = version))
                 }) { early ->
                     val head = CandidateSearch(early, pending = true, version = version)
@@ -2019,6 +2030,7 @@ class PlaybackService(
         item: MediaItem,
         hints: WorkHints,
         lookup: CatalogueLookup,
+        from: String? = null,
         preview: (List<Candidate>) -> Unit,
         early: (List<Candidate>) -> Unit,
     ): CandidateSearch {
@@ -2027,6 +2039,9 @@ class PlaybackService(
         if (order?.isEmpty() == true) throw IllegalStateException(Copy.Extra.NO_ENABLED_ROUTES)
         val useDefault = if (order != null) null in order else resolver?.usesBuiltInRoutes() != false
         val useCustom = if (order != null) order.any { it != null } else resolver?.hasActiveRoute() == true
+        if (from != null && resolver != null && resolver.isManualOnlySource(from)) {
+            return CandidateSearch(searchCustomRouteCandidates(resolver, item, hints, order, lookup, from = from, early = early))
+        }
         if (resolver == null || !useCustom) return CandidateSearch(
             if (useDefault) searchBuiltInCandidates(item, hints, lookup, early = early) else emptyList(),
         )
@@ -2136,9 +2151,16 @@ class PlaybackService(
     private fun isCloudDriveTvBoxSite(site: TvBoxSite): Boolean =
         CloudDriveRules.cloudOnlySource(site.catalogueKey(), site.name, site.api)
 
-    private fun selectTvBoxSites(all: List<TvBoxSite>, loggedInDrives: Set<CloudDriveProvider>): List<TvBoxSite> {
-        val eligible = all.filter { it.searchable && it.type in setOf(0, 1, 3, 4) && !isUtilityTvBoxSite(it) }
-            .ifEmpty { all.filter { it.searchable && it.type in setOf(0, 1, 3, 4) && !it.key.equals("push_agent", ignoreCase = true) } }
+    private fun selectTvBoxSites(all: List<TvBoxSite>, loggedInDrives: Set<CloudDriveProvider>, from: String? = null): List<TvBoxSite> {
+        // 「仅手动」源（内置夸克网盘）：自动模式一律排除；只有手动选中（from 命中该源）时只放行它自己。
+        val manual = from?.takeIf { customRoutes?.isManualOnlySource(it) == true }
+        val pool = if (manual != null) all.filter { it.manualOnly && "tvbox:${it.key}" == manual }
+        else all.filter { !it.manualOnly }
+        val eligible = pool.filter { it.searchable && it.type in setOf(0, 1, 3, 4) && !isUtilityTvBoxSite(it) }
+            .ifEmpty {
+                if (manual != null) emptyList()
+                else pool.filter { it.searchable && it.type in setOf(0, 1, 3, 4) && !it.key.equals("push_agent", ignoreCase = true) }
+            }
         if (eligible.isEmpty()) return emptyList()
 
         val cloudMatched = ArrayList<TvBoxSite>()
@@ -2159,6 +2181,7 @@ class PlaybackService(
         order: List<String?>?,
         lookup: CatalogueLookup,
         rankOutput: Boolean = true,
+        from: String? = null,
         onEmptyRoute: (String) -> Unit = {},
         early: (List<Candidate>) -> Unit,
     ): List<Candidate> = coroutineScope {
@@ -2176,14 +2199,14 @@ class PlaybackService(
             val byRoute = cfg.sites.groupBy { it.key.substringBefore(':') }
             val grouped = ArrayList<TvBoxSite>(cfg.sites.size)
             for (routeId in customOrder) {
-                byRoute[routeId]?.let { grouped.addAll(prioritizeSites(selectTvBoxSites(it, loggedInDrives))) }
+                byRoute[routeId]?.let { grouped.addAll(prioritizeSites(selectTvBoxSites(it, loggedInDrives, from))) }
             }
             for ((routeId, routeSites) in byRoute) {
-                if (routeId !in customOrder) grouped.addAll(prioritizeSites(selectTvBoxSites(routeSites, loggedInDrives)))
+                if (routeId !in customOrder) grouped.addAll(prioritizeSites(selectTvBoxSites(routeSites, loggedInDrives, from)))
             }
             grouped
         } else {
-            prioritizeSites(selectTvBoxSites(cfg.sites, loggedInDrives))
+            prioritizeSites(selectTvBoxSites(cfg.sites, loggedInDrives, from))
         }
         if (sites.isEmpty()) throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
 
@@ -2645,6 +2668,8 @@ class PlaybackService(
 
     companion object {
         private const val REACH_MS = 10_000L
+        private const val QUARK_REACH_MS = 30_000L
+        private const val QUARK_PLAY_PLUGIN_TIMEOUT_MS = 30_000L
         private const val FIRST_SEGMENT_MS = 25_000L
         private const val LIVE_MAX = 8
         private const val SET_BACK_MS = 10 * 60_000L

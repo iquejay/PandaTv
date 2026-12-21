@@ -36,7 +36,14 @@ data class TvBoxSite(
     val headers: Map<String, String> = emptyMap(),
     val vodOnly: Boolean = false,
     val crawlerKey: String = key,
+    /** 仅在线路面板手动选中时才搜索/解析（不参与自动选源与自动兜底），如内置夸克网盘源。 */
+    val manualOnly: Boolean = false,
 )
+
+/** 内置夸克网盘源（自研插件 csp_Quark）的固定标识：不写进 facat.json / routeStore。 */
+const val BUILTIN_QUARK_SITE_KEY = "quark"
+const val BUILTIN_QUARK_SCOPE = "builtin:quark"
+const val BUILTIN_QUARK_JAR = "asset://quark-spider.jar"
 
 data class TvBoxParse(
     val name: String,

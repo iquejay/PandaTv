@@ -70,6 +70,31 @@ val bundledAssets = tasks.register<CopyBundledAssets>("copyBundledAssets") {
 androidComponents.onVariants { variant ->
     variant.sources.assets?.addGeneratedSourceDirectory(bundledAssets, CopyBundledAssets::outputDirectory)
 }
+abstract class CopyQuarkSpiderJar : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val jarFile: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val dir = outputDirectory.get().asFile.apply { mkdirs() }
+        jarFile.get().asFile.copyTo(File(dir, "quark-spider.jar"), overwrite = true)
+    }
+}
+
+val copyQuarkSpiderJar = tasks.register<CopyQuarkSpiderJar>("copyQuarkSpiderJar") {
+    dependsOn(":quark-spider:quarkSpiderJar")
+    jarFile.set(rootProject.layout.projectDirectory.file("quark-spider/build/quark-spider-jar/quark-spider.jar"))
+    outputDirectory.set(layout.buildDirectory.dir("generated/quarkSpiderAssets"))
+}
+
+androidComponents.onVariants { variant ->
+    variant.sources.assets?.addGeneratedSourceDirectory(copyQuarkSpiderJar, CopyQuarkSpiderJar::outputDirectory)
+}
+
 
 android {
     namespace = "app.panda.tv"

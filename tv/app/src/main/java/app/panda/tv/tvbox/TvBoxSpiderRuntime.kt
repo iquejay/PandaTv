@@ -47,7 +47,12 @@ internal class TvBoxSpiderRuntime(
     private data class PluginKey(val scope: String, val spec: SpiderJarSpec)
     private val loaders = LinkedHashMap<PluginKey, LoadedJar>()
     private val spiders = ConcurrentHashMap<String, Spider>()
-    private val trust = SpiderJarTrust(File(jarCacheDir.parentFile, "tvbox-spider-trust.json"), jarCacheDir, ::downloadJar)
+    private val trust = SpiderJarTrust(
+        File(jarCacheDir.parentFile, "tvbox-spider-trust.json"),
+        jarCacheDir,
+        ::downloadJar,
+        assetReader = { name -> appContext.assets.open(name).use { it.readBytes() } },
+    )
     private val searchClient = client.newBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(9, TimeUnit.SECONDS)

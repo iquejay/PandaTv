@@ -18,3 +18,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "panda-tv"
 include(":app")
+include(":quark-spider")

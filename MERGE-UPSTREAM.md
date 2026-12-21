@@ -106,3 +106,22 @@ C 类里 `PlayerScreen` 的 bypass 改动是主要功能，PR 时重点说明其
 - 同步方式：本机 git 协议连 github.com 超时，改用 `codeload.github.com` 下载 `47a45e0` 压缩包，按 `e1bd5cf` 为父在本地构造同步提交（`d171e36`）再 merge。压缩包导出忽略了 `.gitignore` 命中的 `tv/app/src/main/assets/cacerts.pem`，已单独恢复（`4b0b1cf`）。
 - 验证：`:app:assembleDebug`、`:app:testDebugUnitTest` 均通过。
 - 后续注意：`PlaybackService.choose` 的自动模式会**并行**跑同组 Attempt，新源（如夸克）若只靠 `priority` 排后面，仍可能被并发探测/抢播，需要显式分组（见 `DESIGN-夸克作为源.md` §3.4）。
+
+---
+
+## 七、Phase 1 宿主改动点（内置夸克插件 `csp_Quark`，2026-12-21）
+
+> 目的：把自研夸克源做成标准 TVBox 插件（`tv/quark-spider` → `assets/quark-spider.jar`），主链路全部复用上游选源/线路面板/确认线路；上游文件只动了下面几个小锚点。
+
+| 文件 | 改动 | 上游冲突风险 |
+|---|---|---|
+| `tv/settings.gradle.kts` / `tv/build.gradle.kts` | 新增 `:quark-spider` 模块（`com.android.library`，版本与 AGP 一致） | 低（各加一行） |
+| `tv/app/build.gradle.kts` | `CopyQuarkSpiderJar`：把 `:quark-spider:quarkSpiderJar`（d8 出的 `classes.dex` 打成 jar）作为生成 assets 打进 APK | 低（纯新增任务） |
+| `tvbox/TvBoxModels.kt` | `TvBoxSite` 新增 `manualOnly: Boolean = false`；常量 `BUILTIN_QUARK_SITE_KEY/SCOPE/JAR` | 低（字段带默认值） |
+| `tvbox/SpiderJarTrust.kt` | 支持 `asset://<name>`：从 assets 读 jar、按 sha256 缓存，视同已批准且 `shareCloud=true`（走现有 `syncCloud` 注入凭证） | 低 |
+| `tvbox/TvBoxSpiderRuntime.kt` | `SpiderJarTrust` 构造时传 `assetReader`（读 assets） | 低（1 行） |
+| `tvbox/TvBoxManager.kt` | `CustomRouteResolver` 增加默认方法 `isManualOnlySource` / `manualOnlySources`；`loadActiveConfigBlocking` 把内置 `quark` 站点（`manualOnly`）并入配置 | 中（`loadActiveConfigBlocking` 1 行） |
+| `playback/PlaybackService.kt` | ① `sources()` 末尾追加手动源选项；② `attempts()` 把 `from` 传入 `candidates()`；③ `candidates()`/`searchCandidates()`/`searchCustomRouteCandidates()` 透传 `from`，手动源用独立缓存键并只放行它自己；④ `selectTvBoxSites` 排除 `manualOnly`（手动选中时只放行它）；⑤ `probe()`/`contest()` 对 `tvbox:quark` 放宽到 30s（`QUARK_REACH_MS` / `QUARK_PLAY_PLUGIN_TIMEOUT_MS`） | 中（逐处标了 `// 手动源` 注释） |
+
+- 回退方式：删掉 `manualOnly` 相关分支即可回到上游行为；插件本体与这些锚点解耦（`tv/quark-spider/` 为独立模块）。
+- `PlayerScreen` 本轮未改；Phase 3 删 bypass 时一并清理。
