@@ -10,29 +10,17 @@ import app.panda.tv.tvbox.QuarkPlaybackMapper.toPlayback
 import app.panda.tv.tvbox.QuarkSaveLayout
 import app.panda.tv.tvbox.QuarkShareKit
 import app.panda.tv.tvbox.QuarkTransferStore
-import app.panda.tv.tvbox.TvBoxManager
-import app.panda.tv.tvbox.TvBoxSite
-import app.panda.tv.tvbox.TvBoxVod
 import app.panda.tv.tvbox.WpzSouSearch
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 详情页「线路 tab」+「夸克网盘」资源区的数据层。
  * 独立文件（本 fork 新增，零上游冲突）：
- *  - 站点线路懒探测（只返回真有资源的站点）
  *  - 我的网盘匹配（转存记录 topFid 优先 → 剧名目录兜底 → 聚合成集）
  *  - 公开分享搜索（过滤失效）+ 一键转存并取首个可播视频
  */
 object DetailSourceHub {
-
-    data class SiteLine(val site: TvBoxSite, val vod: TvBoxVod, val episodes: List<String>)
 
     /** unitLabel：分集聚合为「集」，单片/多版本视频为「视频」。 */
     data class DiskMatch(
@@ -55,64 +43,6 @@ object DetailSourceHub {
 
     private fun normalize(s: String): String =
         s.lowercase().replace(Regex("[\\s·\\-_：:，,。.（）()【】\\[\\]《》!！?？@丨|]"), "")
-
-    /** 从 TVBox 站点的 playFrom/playUrl 取第一条线路的集 url 列表。 */
-    fun episodesOf(vod: TvBoxVod): List<String> {
-        val urls = vod.playUrl.substringBefore("$$$")
-        if (urls.isBlank()) return emptyList()
-        return urls.split("#").mapNotNull { seg ->
-            seg.substringAfterLast("$").trim().takeIf { it.isNotBlank() }
-        }
-    }
-
-    /**
-     * 懒探测：并行（6 并发、限时 15s）搜各站点，只收搜得到、片名对得上且真有可播集的站点。
-     * 注意：很多采集站/聚合线路的搜索结果不带 playUrl，需要补一次 detail 才能拿到选集；
-     * 补完仍没有可播集的线路视为不可用、不展示。
-     */
-    suspend fun probeSites(tvBox: TvBoxManager, title: String): List<SiteLine> {
-        val sites = withContext(Dispatchers.IO) {
-            runCatching { tvBox.loadActiveConfigBlocking()?.sites }.getOrNull().orEmpty()
-        }.filter { it.searchable && !it.manualOnly && it.key.isNotBlank() }
-            .distinctBy { it.key }
-            .take(60)
-        if (sites.isEmpty() || title.isBlank()) return emptyList()
-        val needle = normalize(title)
-        val found = java.util.Collections.synchronizedList(mutableListOf<Pair<Int, SiteLine>>())
-        withTimeoutOrNull(15_000) {
-            coroutineScope {
-                val gate = Semaphore(6)
-                sites.mapIndexed { idx, site ->
-                    async(Dispatchers.IO) {
-                        gate.withPermit {
-                            val hits = withTimeoutOrNull(5_000) {
-                                runCatching { tvBox.search(site, title, quick = true) }.getOrNull().orEmpty()
-                            }.orEmpty()
-                            if (hits.isEmpty()) return@withPermit
-                            val ship = hits.firstOrNull {
-                                val n = normalize(it.name)
-                                n.isNotBlank() && (n.contains(needle) || needle.contains(n))
-                            } ?: return@withPermit
-                            var vod = ship
-                            var eps = episodesOf(ship)
-                            if (eps.isEmpty()) {
-                                val full = withTimeoutOrNull(6_000) {
-                                    runCatching { tvBox.detail(site, ship.id) }.getOrNull()
-                                }
-                                if (full != null) {
-                                    vod = full
-                                    eps = episodesOf(full)
-                                }
-                            }
-                            if (eps.isEmpty()) return@withPermit
-                            found.add(idx to SiteLine(site, vod, eps))
-                        }
-                    }
-                }.awaitAll()
-            }
-        }
-        return found.sortedBy { it.first }.map { it.second }
-    }
 
     private suspend fun collectVideos(kit: QuarkShareKit, children: List<QuarkShareKit.QuarkFile>): List<QuarkShareKit.QuarkFile> {
         val direct = children.filter { kit.isVideo(it) }

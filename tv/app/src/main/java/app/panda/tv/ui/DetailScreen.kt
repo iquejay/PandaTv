@@ -88,11 +88,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
     private var lineRow: LinearLayout? = null
     private var quarkSection: LinearLayout? = null
     private val lineTabs = LinkedHashMap<String, TextView>()
-    private var lineProbeTv: TextView? = null
-    private var siteLines: List<DetailSourceHub.SiteLine> = emptyList()
     private var selectedLineKey = LINE_AUTO
-    private var linesProbed = false
-    private var lineProbeJob: Job? = null
     private var quarkJob: Job? = null
     private var quarkMatch: DetailSourceHub.DiskMatch? = null
     private var quarkSearched = false
@@ -124,7 +120,6 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         destroyed = true
         loadJob?.cancel()
         availabilityJob?.cancel()
-        lineProbeJob?.cancel()
         quarkJob?.cancel()
         scope.cancel()
     }
@@ -452,7 +447,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
             clipToPadding = false
             setPadding(0, Theme.dp(ctx, 24), 0, 0)
         }
-        // 线路选择 tab：选集正上方（默认只有「自动选源」；聚焦本行才懒探测站点；夸克网盘常驻末尾）
+        // 线路选择 tab：选集正上方（仅「自动选源」与「夸克网盘」两项，不做站点探测）
         val lineSec = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
@@ -470,8 +465,6 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         lineRow = row
         lineTabs.clear()
         selectedLineKey = LINE_AUTO
-        linesProbed = false
-        lineProbeTv = null
         page.addView(lineSec)
         addLineTab(LINE_AUTO, "自动选源")
         addLineTab(LINE_QUARK, "夸克网盘", badge = "云")
@@ -543,45 +536,13 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         isSelected = key == selectedLineKey
         setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_selected), intArrayOf()), intArrayOf(Theme.PAPER_50, Theme.BAMBOO_400, Theme.PAPER_70)))
         setOnClickListener { selectLine(key) }
-        setOnFocusChangeListener { _, has -> if (has) probeLinesIfNeeded() }
     }
 
     private fun addLineTab(key: String, name: String, badge: String? = null) {
         val row = lineRow ?: return
         val tv = linePill(key, name, badge)
         lineTabs[key] = tv
-        val quark = lineTabs[LINE_QUARK]
-        val at = if (quark != null && key != LINE_QUARK) row.indexOfChild(quark) else -1
-        if (at >= 0) row.addView(tv, at) else row.addView(tv)
-    }
-
-    /** 懒探测：只有遥控器焦点落到线路 tab 行才去搜各站点；只加有资源的站点，失败的不展示。 */
-    private fun probeLinesIfNeeded() {
-        val item = detailItem ?: return
-        if (linesProbed || lineProbeJob?.isActive == true) return
-        linesProbed = true
-        val row = lineRow ?: return
-        val probe = TextView(ctx).apply {
-            Theme.applyTypeface(this)
-            setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 12f))
-            setTextColor(Theme.PAPER_52)
-            text = "正在探测可用线路…"
-            setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 5), Theme.dp(ctx, 6), Theme.dp(ctx, 5))
-            tag = "detail-line-probe"
-        }
-        lineProbeTv = probe
-        val quark = lineTabs[LINE_QUARK]
-        val at = if (quark != null) row.indexOfChild(quark) else -1
-        if (at >= 0) row.addView(probe, at) else row.addView(probe)
-        lineProbeJob = scope.launch {
-            val found = runCatching { DetailSourceHub.probeSites(nav.app.tvBox, item.title) }.getOrDefault(emptyList())
-            if (destroyed) return@launch
-            siteLines = found
-            lineProbeTv?.let { (it.parent as? ViewGroup)?.removeView(it) }
-            lineProbeTv = null
-            found.forEach { addLineTab("site:${it.site.key}", it.site.name) }
-            if (found.isEmpty()) nav.toast("没有探测到其他可用线路")
-        }
+        row.addView(tv)
     }
 
     private fun selectLine(key: String) {
@@ -590,76 +551,16 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         lineTabs.forEach { (k, v) -> v.isSelected = k == key }
         val epSec = episodeSection
         val qSec = quarkSection
-        when {
-            key == LINE_QUARK -> {
-                epSec?.visibility = View.GONE
-                qSec?.visibility = View.VISIBLE
-                openQuark(item)
-            }
-            key.startsWith("site:") -> {
-                qSec?.visibility = View.GONE
-                epSec?.visibility = View.VISIBLE
-                val line = siteLines.firstOrNull { it.site.key == key.removePrefix("site:") }
-                if (line != null) {
-                    nav.app.playback.preferSource(item.id, "tvbox:${line.site.key}")
-                    renderSiteEpisodes(item, line)
-                }
-            }
-            else -> {
-                qSec?.visibility = View.GONE
-                epSec?.visibility = View.VISIBLE
-                nav.app.playback.preferSource(item.id, null)
-                renderEpisodes(item)
-            }
+        if (key == LINE_QUARK) {
+            epSec?.visibility = View.GONE
+            qSec?.visibility = View.VISIBLE
+            openQuark(item)
+        } else {
+            qSec?.visibility = View.GONE
+            epSec?.visibility = View.VISIBLE
+            nav.app.playback.preferSource(item.id, null)
+            renderEpisodes(item)
         }
-    }
-
-    /** 站点线路的选集：解析该站点结果的 playUrl，只换选集显示与首选源。 */
-    private fun renderSiteEpisodes(item: MediaItem, line: DetailSourceHub.SiteLine) {
-        val sec = episodeSection ?: return
-        sec.removeAllViews()
-        sec.visibility = View.VISIBLE
-        val eps = line.episodes
-        sec.addView(Theme.sectionHeader(ctx, "选集 · ${line.site.name} · ${eps.size} 集", m.pageH, Theme.dp(ctx, 8)))
-        if (eps.isEmpty()) {
-            sec.addView(Theme.label(ctx, "该线路暂无可播放剧集", sp = 13.5f, color = Theme.PAPER_70).apply {
-                setPadding(m.pageH, Theme.dp(ctx, 6), m.pageH, Theme.dp(ctx, 8))
-            })
-            return
-        }
-        val grid = Theme.horizontalGrid(ctx).apply { setItemSpacing(Theme.dp(ctx, 12)) }
-        grid.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-            override fun getItemCount(): Int = eps.size
-            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-                val tv = TextView(ctx).apply {
-                    Theme.applyTypeface(this)
-                    setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 13.5f))
-                    gravity = Gravity.CENTER
-                    isFocusable = true
-                    isFocusableInTouchMode = true
-                    isClickable = true
-                    setPadding(Theme.dp(ctx, 16), Theme.dp(ctx, 7), Theme.dp(ctx, 16), Theme.dp(ctx, 7))
-                    background = Theme.focusBox(ctx, Theme.INK_900, Theme.FILL_2, Theme.LINE, Theme.BAMBOO_400, radiusDp = 8)
-                    Theme.focusScale(this, 1.05f)
-                }
-                return object : RecyclerView.ViewHolder(tv) {}
-            }
-
-            override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-                val tv = holder.itemView as TextView
-                tv.text = (position + 1).toString()
-                tv.setOnClickListener { nav.openPlayer(item.id, position + 1, null) }
-            }
-        }
-        sec.addView(
-            Theme.framedHorizontalRow(
-                ctx,
-                grid,
-                rowHeightPx = Theme.dp(ctx, 54),
-                padTopPx = Theme.dp(ctx, 6),
-                padBottomPx = Theme.dp(ctx, 6),
-            )
-        )
     }
 
     // ==================== 夸克网盘资源区（搜索 + 转存并播放） ====================
