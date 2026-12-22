@@ -512,7 +512,7 @@ internal class TvBoxSpiderRuntime(
         }
         if (site.type == 3 && plugins != null) {
             val plugin = approvedPlugin(site)
-            val result = checkNotNull(plugins.call("play", listOf(site.key, flag, id), TvBoxPlayResult::class.java, plugin, PLAY_PLUGIN_TIMEOUT_MS))
+            val result = checkNotNull(plugins.call("play", listOf(site.key, flag, id), TvBoxPlayResult::class.java, plugin, pluginCallTimeoutMs(site)))
             plugins.rememberProxy(result.url, plugin)
             return completePlay(result, configFor(site))
         }

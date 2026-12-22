@@ -2347,7 +2347,12 @@ class PlaybackService(
                             area = detailed.area.ifBlank { vod.area },
                         )
                         val raw = toRawVod(fullVod)
-                        val match = PlaybackMatchers.matchTvBoxTitleLoose(item, raw, hints) ?: continue
+                        // 快路径的 own: 目录名常带演员/年份前缀（如「沈腾2023满江红（2023）」），
+                        // 但该条目前面已按转存记录/标题确认命中；详情名匹配失败时回退用搜索项再判一次。
+                        val match = (
+                            PlaybackMatchers.matchTvBoxTitleLoose(item, raw, hints)
+                                ?: if (vod === savedVod) PlaybackMatchers.matchTvBoxTitleLoose(item, toRawVod(vod), hints) else null
+                            ) ?: continue
                         val range = match.range
                         val cloudOnly = isCloudDriveTvBoxSite(site)
                         val parsedLines = if (site.vodOnly && (site.type == 0 || site.type == 1)) {
