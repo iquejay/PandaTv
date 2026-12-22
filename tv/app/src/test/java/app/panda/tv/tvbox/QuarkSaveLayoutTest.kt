@@ -119,6 +119,36 @@ class QuarkSaveLayoutTest {
     }
 
     @Test
+    fun `categoryForTitle heuristics`() {
+        assertEquals("电影", QuarkSaveLayout.categoryForTitle("满江红 (2023) 4K HDR"))
+        assertEquals("电视剧", QuarkSaveLayout.categoryForTitle("狂飙 全39集 1080p"))
+        assertEquals("电视剧", QuarkSaveLayout.categoryForTitle("三体 第30集 更新至30"))
+        assertEquals("电视剧", QuarkSaveLayout.categoryForTitle("某剧 第一季 完结"))
+        assertEquals("短剧", QuarkSaveLayout.categoryForTitle("霸道总裁 短剧 全集"))
+        assertEquals("综艺", QuarkSaveLayout.categoryForTitle("奔跑吧 综艺 2024"))
+        assertEquals("动漫", QuarkSaveLayout.categoryForTitle("某番剧 01-12"))
+        assertEquals("纪录片", QuarkSaveLayout.categoryForTitle("地球脉动 纪录片"))
+    }
+
+    @Test
+    fun `resolveTargetForTitle creates and reuses category dir by title`() = runBlocking {
+        val drive = FakeDrive()
+        drive.put("0", "padas", "Padas转存", true)
+        drive.put("padas", "cat-movie", "电影", true)
+        val q = kit(drive)
+        // 电影复用已有目录
+        val movie = QuarkSaveLayout.resolveTargetForTitle(q, "满江红 (2023)")
+        assertEquals("cat-movie", movie.dirFid)
+        // 电视剧按需创建并复用
+        val tv1 = QuarkSaveLayout.resolveTargetForTitle(q, "狂飙 全39集")
+        assertEquals(listOf("padas" to "电视剧"), drive.mkdirCalls)
+        val tv2 = QuarkSaveLayout.resolveTargetForTitle(q, "三体 第30集")
+        assertEquals(tv1.dirFid, tv2.dirFid)
+        assertEquals(1, drive.mkdirCalls.size)
+        assertEquals("我的网盘 / Padas转存 / 电视剧", tv2.label)
+    }
+
+    @Test
     fun `pickRootDir prefers exact Padas directory`() {
         val files = listOf(
             QuarkShareKit.QuarkFile("a", "来自：分享", true, 0, 0),

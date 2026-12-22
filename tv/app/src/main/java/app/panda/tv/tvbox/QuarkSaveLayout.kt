@@ -47,6 +47,24 @@ object QuarkSaveLayout {
         else -> DIR_OTHER
     }
 
+    /**
+     * 只有标题（如分享搜索结果）时的兜底分类：没有条目类型可依据，按标题关键词粗判。
+     * 短剧 > 综艺/动漫/纪录片 > 电视剧（集数/连载特征）> 电影。
+     */
+    private val TV_TITLE_RE = Regex("""第\s*[0-9一二三四五六七八九十百零两]+\s*[集话期季部]|全\s*\d+\s*集|更新至|连载|电视剧|剧集|\bEP?\d+\b""", RegexOption.IGNORE_CASE)
+
+    fun categoryForTitle(title: String): String {
+        val t = title.trim()
+        return when {
+            t.contains("短剧") || t.contains("微短剧") -> DIR_SHORT
+            t.contains("综艺") -> DIR_VARIETY
+            t.contains("动漫") || t.contains("番剧") || t.contains("动画片") -> DIR_ANIME
+            t.contains("纪录片") -> DIR_DOC
+            TV_TITLE_RE.containsMatchIn(t) -> DIR_TV
+            else -> DIR_MOVIE
+        }
+    }
+
     /** 在根目录列表里找转存根目录：优先精确「Padas转存」，其次名字含「转存」且非「来自：分享」的目录。 */
     fun pickRootDir(rootFiles: List<QuarkShareKit.QuarkFile>): QuarkShareKit.QuarkFile? {
         val dirs = rootFiles.filter { it.dir }
@@ -62,8 +80,14 @@ object QuarkSaveLayout {
      *   根目录找「Padas转存」→ 没有则创建；分类子目录没有则创建（按需）。
      * 任一步失败都降级：分类失败 → 存到转存根目录；根失败 → 存到网盘根目录。
      */
-    suspend fun resolveTarget(kit: QuarkShareKit, item: MediaItem): Target {
-        val category = categoryFor(item)
+    suspend fun resolveTarget(kit: QuarkShareKit, item: MediaItem): Target =
+        resolveTargetForCategory(kit, categoryFor(item))
+
+    /** 仅标题场景（夸克分享搜索页）用的落点解析：分类由 [categoryForTitle] 粗判，目录规则与条目转存一致。 */
+    suspend fun resolveTargetForTitle(kit: QuarkShareKit, title: String): Target =
+        resolveTargetForCategory(kit, categoryForTitle(title))
+
+    suspend fun resolveTargetForCategory(kit: QuarkShareKit, category: String): Target {
         val rootFiles = kit.listFiles("0").getOrNull().orEmpty()
         val root = pickRootDir(rootFiles) ?: run {
             val fid = kit.ensureDir("0", ROOT_DIR).getOrNull()

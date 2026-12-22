@@ -14,6 +14,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import app.panda.tv.tvbox.CloudDriveProvider
 import app.panda.tv.tvbox.MediaHit
+import app.panda.tv.tvbox.QuarkSaveLayout
 import app.panda.tv.tvbox.ShareSearchSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -388,8 +389,15 @@ class ShareSearchScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                     nav.toast("转链失败：${e.message ?: "资源失效"}")
                     return@launch
                 }
-            setStatus("正在转存到夸克网盘…")
-            val result = withContext(Dispatchers.IO) { nav.app.tvBox.quarkShareKit.saveShare(url) }
+            setStatus("正在确定转存目录…")
+            val kit = nav.app.tvBox.quarkShareKit
+            val target = withContext(Dispatchers.IO) {
+                runCatching { QuarkSaveLayout.resolveTargetForTitle(kit, hit.title) }.getOrNull()
+            } ?: QuarkSaveLayout.Target("0", QuarkSaveLayout.categoryForTitle(hit.title), "0", "我的网盘")
+            setStatus("正在转存到「${target.label}」…")
+            val result = withContext(Dispatchers.IO) {
+                kit.saveShare(url, toPdirFid = target.dirFid, targetLabel = target.label)
+            }
             if (!result.ok) {
                 setStatus(result.msg)
                 if (result.msg.contains("登录")) {
@@ -400,8 +408,8 @@ class ShareSearchScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 }
                 return@launch
             }
-            setStatus("转存成功：${result.title.ifEmpty { hit.title }}（${result.savedCount} 个文件）")
-            nav.toast("已存入网盘，点「我的夸克 ›」即可播放")
+            setStatus("转存成功：${result.title.ifEmpty { hit.title }}（${result.savedCount} 个文件）→ ${target.label}")
+            nav.toast("已存入「${target.label}」，点「我的夸克 ›」即可播放")
         }
     }
 }
