@@ -24,6 +24,7 @@ import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
 import app.panda.tv.tvbox.MediaHit
 import app.panda.tv.tvbox.QuarkEpisodeParser
+import app.panda.tv.tvbox.QuarkTransferStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,6 +99,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
     private var quarkCards: List<MediaHit> = emptyList()
     private var quarkSavingId: String? = null
     private var quarkSavedIds = mutableSetOf<String>()
+    private var quarkMatchFromRecord = false
     private var quarkLastSaved: app.panda.tv.tvbox.QuarkShareKit.QuarkFile? = null
     private var quarkStatus: String? = null
 
@@ -492,6 +494,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         quarkCards = emptyList()
         quarkSavingId = null
         quarkSavedIds = mutableSetOf()
+        quarkMatchFromRecord = false
         quarkStatus = null
 
         val people: List<Credit> = item.people ?: item.cast?.map { Credit(it.name, it.role) } ?: emptyList()
@@ -647,7 +650,15 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
                 tv.setOnClickListener { nav.openPlayer(item.id, position + 1, null) }
             }
         }
-        sec.addView(grid)
+        sec.addView(
+            Theme.framedHorizontalRow(
+                ctx,
+                grid,
+                rowHeightPx = Theme.dp(ctx, 54),
+                padTopPx = Theme.dp(ctx, 6),
+                padBottomPx = Theme.dp(ctx, 6),
+            )
+        )
     }
 
     // ==================== 夸克网盘资源区（搜索 + 转存并播放） ====================
@@ -658,8 +669,27 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         quarkStatus = "正在读取我的网盘…"
         renderQuark(item)
         quarkJob = scope.launch {
-            val match = runCatching { DetailSourceHub.diskMatch(nav.app.tvBox.quarkShareKit, item.title) }.getOrNull()
+            val kit = nav.app.tvBox.quarkShareKit
+            val store = nav.app.tvBox.quarkTransferStore
+            // 1) 先按本地转存记录（topFid）恢复：分享目录常被资源方改名，按剧名匹配不到
+            var match: DetailSourceHub.DiskMatch? = null
+            val record = store.get(item.id)
+            if (record != null) {
+                match = runCatching { DetailSourceHub.savedMatch(kit, record) }.getOrNull()
+                if (match == null) {
+                    // 网盘里已删/失效：清掉过期记录，走常规匹配
+                    store.remove(item.id)
+                } else {
+                    record.hitId?.let { quarkSavedIds.add(it) }
+                    match.entries.firstOrNull()?.let { quarkLastSaved = it.file }
+                }
+            }
+            // 2) 没有转存记录（如在夸克 App 里存过）：按剧名匹配网盘目录兜底
+            if (match == null) {
+                match = runCatching { DetailSourceHub.diskMatch(kit, item.title) }.getOrNull()
+            }
             if (destroyed) return@launch
+            quarkMatchFromRecord = match != null && match.entries.isNotEmpty()
             quarkMatch = match?.takeIf { it.entries.isNotEmpty() }
             quarkStatus = null
             renderQuark(item)
@@ -731,7 +761,29 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
             }
             quarkSavedIds.add(hit.id)
             quarkLastSaved = out.firstVideo
-            runCatching { DetailSourceHub.diskMatch(kit, item.title) }.getOrNull()?.let { m -> if (m.entries.isNotEmpty()) quarkMatch = m }
+            if (out.topFid.isNotBlank()) {
+                runCatching {
+                    nav.app.tvBox.quarkTransferStore.put(
+                        QuarkTransferStore.Record(
+                            itemId = item.id,
+                            itemTitle = item.title,
+                            savedName = out.title,
+                            topFid = out.topFid,
+                            isDir = out.isDir,
+                            hitId = hit.id,
+                            hitTitle = hit.title,
+                            savedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+            }
+            val byRecord = nav.app.tvBox.quarkTransferStore.get(item.id)
+                ?.let { rec -> runCatching { DetailSourceHub.savedMatch(kit, rec) }.getOrNull() }
+            val m = byRecord ?: runCatching { DetailSourceHub.diskMatch(kit, item.title) }.getOrNull()
+            if (m != null && m.entries.isNotEmpty()) {
+                quarkMatch = m
+                quarkMatchFromRecord = byRecord != null
+            }
             quarkStatus = "已转存到「我的网盘 / 来自:分享」，正在起播第 1 集…"
             renderQuark(item)
             playSavedVideo(item) { ok ->
@@ -802,8 +854,9 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         if (match != null) {
-            head.addView(Theme.sectionHeader(ctx, "我的网盘 · 匹配 $count 集", 0, 0))
-            head.addView(Theme.label(ctx, "直读播放，不用转存", sp = 11.5f, color = Theme.PAPER_52))
+            val countText = if (match.unitLabel == "集") "匹配 $count 集" else "匹配 $count 个${match.unitLabel}"
+            head.addView(Theme.sectionHeader(ctx, "我的网盘 · $countText", 0, 0))
+            head.addView(Theme.label(ctx, if (quarkMatchFromRecord) "已转存 · 直读播放，不用再转存" else "直读播放，不用转存", sp = 11.5f, color = Theme.PAPER_52))
         } else {
             head.addView(Theme.sectionHeader(ctx, "我的网盘", 0, 0))
             head.addView(Theme.label(ctx, "未匹配到本剧资源", sp = 11.5f, color = Theme.PAPER_52))
@@ -845,7 +898,15 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
                     tv.setOnClickListener { playQuarkEntry(item, entries[position]) }
                 }
             }
-            sec.addView(grid)
+            sec.addView(
+                Theme.framedHorizontalRow(
+                    ctx,
+                    grid,
+                    rowHeightPx = Theme.dp(ctx, 54),
+                    padTopPx = Theme.dp(ctx, 6),
+                    padBottomPx = Theme.dp(ctx, 6),
+                )
+            )
         }
 
         quarkStatus?.let { st ->

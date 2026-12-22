@@ -7,6 +7,7 @@ import app.panda.tv.tvbox.QuarkEpisodeParser
 import app.panda.tv.tvbox.QuarkPlaybackMapper
 import app.panda.tv.tvbox.QuarkPlaybackMapper.toPlayback
 import app.panda.tv.tvbox.QuarkShareKit
+import app.panda.tv.tvbox.QuarkTransferStore
 import app.panda.tv.tvbox.TvBoxManager
 import app.panda.tv.tvbox.TvBoxSite
 import app.panda.tv.tvbox.TvBoxVod
@@ -24,20 +25,28 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 详情页「线路 tab」+「夸克网盘」资源区的数据层。
  * 独立文件（本 fork 新增，零上游冲突）：
  *  - 站点线路懒探测（只返回真有资源的站点）
- *  - 我的网盘匹配（剧名 → 目录 → 聚合成集）
+ *  - 我的网盘匹配（转存记录 topFid 优先 → 剧名目录兜底 → 聚合成集）
  *  - 公开分享搜索（过滤失效）+ 一键转存并取首个可播视频
  */
 object DetailSourceHub {
 
     data class SiteLine(val site: TvBoxSite, val vod: TvBoxVod, val episodes: List<String>)
 
-    data class DiskMatch(val title: String, val entries: List<QuarkEpisodeParser.Entry>)
+    /** unitLabel：分集聚合为「集」，单片/多版本视频为「视频」。 */
+    data class DiskMatch(
+        val title: String,
+        val entries: List<QuarkEpisodeParser.Entry>,
+        val unitLabel: String = "集",
+    )
 
     data class TransferOutcome(
         val ok: Boolean,
         val msg: String,
         val firstVideo: QuarkShareKit.QuarkFile? = null,
         val title: String = "",
+        /** 转存任务返回的顶层 fid（目录或单个视频），用于持久化后再次进入直接读盘。 */
+        val topFid: String = "",
+        val isDir: Boolean = false,
     )
 
     private fun normalize(s: String): String =
@@ -85,29 +94,89 @@ object DetailSourceHub {
         return found.sortedBy { it.first }.map { it.second }
     }
 
-    /** 我的网盘按剧名匹配目录并聚合成集；无匹配返回 null。 */
+    private suspend fun collectVideos(kit: QuarkShareKit, children: List<QuarkShareKit.QuarkFile>): List<QuarkShareKit.QuarkFile> {
+        val direct = children.filter { kit.isVideo(it) }
+        if (direct.isNotEmpty()) return direct
+        return children.filter { it.dir }.take(8).flatMap { d ->
+            runCatching { kit.listFiles(d.fid).getOrNull() }.getOrNull().orEmpty().filter { kit.isVideo(it) }
+        }
+    }
+
+    /** 视频列表 → 剧集（可识别集号）或单片/多版本（按文件名展示）。 */
+    private fun buildMatch(videos: List<QuarkShareKit.QuarkFile>, folderName: String, fallbackTitle: String): DiskMatch {
+        val group = QuarkEpisodeParser.group(videos, folderName)
+        if (group != null && group.episodes.isNotEmpty()) {
+            return DiskMatch(group.title.ifBlank { folderName.ifBlank { fallbackTitle } }, group.episodes, "集")
+        }
+        val ordered = videos.sortedBy { it.name }
+        val entries = ordered.mapIndexed { i, f ->
+            val label = if (ordered.size == 1) "正片" else f.name.substringBeforeLast('.', f.name).take(28)
+            QuarkEpisodeParser.Entry(number = i + 1, label = label, main = true, file = f)
+        }
+        return DiskMatch(folderName.ifBlank { fallbackTitle }, entries, "视频")
+    }
+
+    /**
+     * 我的网盘按剧名匹配目录并聚合成集；无匹配返回 null。
+     * 兜底路径：根目录名字匹配的目录/视频，外加「来自：分享」类转存夹里看一层。
+     * 注意：分享方常把目录改名成拆字/谐音，剧名匹配不到属常态——优先走 [savedMatch] 的转存记录。
+     */
     suspend fun diskMatch(kit: QuarkShareKit, title: String): DiskMatch? = withContext(Dispatchers.IO) {
         val needle = normalize(title)
         if (needle.isBlank()) return@withContext null
-        val root = kit.listFiles("0").getOrNull().orEmpty()
-        val folders = root.filter { it.dir }.mapNotNull { f ->
-            val n = normalize(f.name)
-            val hit = when {
-                n == needle -> 2
-                n.contains(needle) && needle.length >= 2 -> 1
+        val root = runCatching { kit.listFiles("0").getOrNull() }.getOrNull().orEmpty()
+        fun score(name: String): Int {
+            val n = normalize(name)
+            return when {
+                n.isBlank() -> 0
+                n == needle -> 3
+                n.contains(needle) && needle.length >= 2 -> 2
+                needle.contains(n) && n.length >= 2 -> 1
                 else -> 0
             }
-            if (hit > 0) f to hit else null
         }
-        val folder = folders.sortedWith(compareByDescending<Pair<QuarkShareKit.QuarkFile, Int>> { it.second }.thenByDescending { it.first.name.length }).firstOrNull()?.first
-            ?: return@withContext null
-        var files = kit.listFiles(folder.fid).getOrNull().orEmpty()
-        if (files.none { kit.isVideo(it) }) {
-            val sub = files.firstOrNull { it.dir } ?: return@withContext null
-            files = kit.listFiles(sub.fid).getOrNull().orEmpty()
+        var bestDir: Pair<QuarkShareKit.QuarkFile, Int>? = null
+        var bestVideo: Pair<QuarkShareKit.QuarkFile, Int>? = null
+        fun consider(f: QuarkShareKit.QuarkFile, bonus: Int = 0) {
+            val s = score(f.name) + bonus
+            if (s <= 0) return
+            if (f.dir) {
+                if (bestDir == null || s > bestDir!!.second) bestDir = f to s
+            } else if (kit.isVideo(f)) {
+                if (bestVideo == null || s > bestVideo!!.second) bestVideo = f to s
+            }
         }
-        val group = QuarkEpisodeParser.group(files, folder.name) ?: return@withContext null
-        if (group.episodes.isEmpty()) null else DiskMatch(group.title.ifBlank { folder.name }, group.episodes)
+        root.forEach { consider(it) }
+        root.filter { it.dir && (it.name.contains("来自") || it.name.contains("分享")) }.forEach { stash ->
+            runCatching { kit.listFiles(stash.fid).getOrNull() }.getOrNull().orEmpty().forEach { consider(it) }
+        }
+        bestDir?.first?.let { dir ->
+            val children = runCatching { kit.listFiles(dir.fid).getOrNull() }.getOrNull().orEmpty()
+            val videos = collectVideos(kit, children)
+            if (videos.isNotEmpty()) return@withContext buildMatch(videos, dir.name, title)
+        }
+        bestVideo?.first?.let { video ->
+            return@withContext buildMatch(listOf(video), video.name, title)
+        }
+        null
+    }
+
+    /**
+     * 按本地转存记录（topFid）读取刚转存到网盘的内容。
+     * 不依赖目录名，分享被改名也能认出来；内容已被删除/失效时返回 null。
+     */
+    suspend fun savedMatch(kit: QuarkShareKit, record: QuarkTransferStore.Record): DiskMatch? = withContext(Dispatchers.IO) {
+        val topFid = record.topFid.takeIf { it.isNotBlank() } ?: return@withContext null
+        val fallback = record.itemTitle.ifBlank { record.savedName }.ifBlank { "已转存内容" }
+        if (record.isDir) {
+            val children = runCatching { kit.listFiles(topFid).getOrNull() }.getOrNull() ?: return@withContext null
+            val videos = collectVideos(kit, children)
+            if (videos.isEmpty()) return@withContext null
+            buildMatch(videos, record.savedName.ifBlank { fallback }, fallback)
+        } else {
+            val name = record.savedName.ifBlank { fallback }
+            buildMatch(listOf(QuarkShareKit.QuarkFile(topFid, name, dir = false, size = 0, category = 1)), name, fallback)
+        }
     }
 
     private fun toPlaybacks(list: List<QuarkShareKit.QuarkPlay>, historyId: String): List<Playback> {
@@ -135,15 +204,46 @@ object DetailSourceHub {
         }.take(6)
     }
 
-    /** 一键转存：解析分享链接 → 存到我的网盘 → 找到首个可播视频。 */
+    /** 一键转存：解析分享链接 → 存到我的网盘 → 找到首个可播视频（并返回顶层 fid 供持久化）。 */
     suspend fun transfer(kit: QuarkShareKit, hit: MediaHit): TransferOutcome {
         val link = withContext(Dispatchers.IO) { WpzSouSearch().resolveLink(hit.id) }
             .getOrElse { return TransferOutcome(false, "转链失败：${it.message ?: "资源失效"}") }
         val saved = runCatching { kit.saveShare(link) }
             .getOrElse { return TransferOutcome(false, it.message ?: "转存失败") }
         if (!saved.ok) return TransferOutcome(false, saved.msg)
-        val video = withContext(Dispatchers.IO) { firstSavedVideo(kit, saved.topFids, hit.title) }
-        return TransferOutcome(true, saved.msg, video, saved.title.ifEmpty { hit.title })
+        val savedName = saved.title.ifBlank { hit.title }
+        val topFid = saved.topFids.firstOrNull().orEmpty()
+        var isDir = false
+        var video: QuarkShareKit.QuarkFile? = null
+        if (topFid.isNotBlank()) {
+            val children = withContext(Dispatchers.IO) {
+                runCatching { kit.listFiles(topFid).getOrNull() }.getOrNull()
+            }.orEmpty()
+            if (children.isNotEmpty()) {
+                isDir = true
+                val videos = withContext(Dispatchers.IO) { collectVideos(kit, children) }
+                if (videos.isNotEmpty()) video = buildMatch(videos, savedName, hit.title).entries.firstOrNull()?.file
+            } else {
+                // 顶层 fid 可能是单个视频文件：试取一次直链确认可播
+                val probe = withContext(Dispatchers.IO) {
+                    runCatching { kit.resolvePlay(topFid, savedName).getOrDefault(emptyList()) }.getOrDefault(emptyList())
+                }
+                if (probe.isNotEmpty()) {
+                    video = QuarkShareKit.QuarkFile(topFid, savedName, dir = false, size = 0, category = 1)
+                }
+            }
+        }
+        if (video == null) {
+            video = withContext(Dispatchers.IO) { firstSavedVideo(kit, saved.topFids, hit.title) }
+        }
+        return TransferOutcome(
+            ok = true,
+            msg = saved.msg,
+            firstVideo = video,
+            title = savedName,
+            topFid = topFid,
+            isDir = isDir,
+        )
     }
 
     private suspend fun firstSavedVideo(kit: QuarkShareKit, topFids: List<String>, title: String): QuarkShareKit.QuarkFile? = withContext(Dispatchers.IO) {

@@ -69,6 +69,8 @@ class TvBoxManager(
     val cloudAuth = CloudDriveAuth()
     // ---- 方案C：网盘搜片 + 转存（复用 cloudStore 里已登录的夸克 Cookie）----
     val quarkShareKit = QuarkShareKit(cloudStore)
+    /** 详情页「转存并播放」记录（条目 → 转存顶层 fid），用于再次进入详情页时恢复「已转存」。 */
+    val quarkTransferStore = QuarkTransferStore(File(baseDir, "quark-transfers.json"))
     val shareSearch: ShareSearchSource = WpzSouSearch()
     private val pluginProcess = TvBoxPluginProcess(appContext.applicationContext) { lanServer.startProxy() }
     private val runtime = TvBoxSpiderRuntime(
