@@ -8,11 +8,13 @@ import android.view.KeyEvent
 import android.view.View
 import androidx.leanback.widget.BaseGridView
 import app.panda.tv.PandaTvApp
+import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
 import app.panda.tv.model.StateAction
 import app.panda.tv.model.TvFontSize
 import app.panda.tv.model.UserState
 import app.panda.tv.tvbox.LiveProgramme
+import app.panda.tv.tvbox.QuarkVersionFile
 
 interface Navigator {
     val app: PandaTvApp
@@ -28,7 +30,16 @@ interface Navigator {
     fun openCloudDrives()
     fun openShareSearch()
     fun openMyQuark()
-    fun openPlayer(playback: app.panda.tv.model.Playback, title: String, candidates: List<app.panda.tv.model.Playback> = emptyList(), episodes: List<app.panda.tv.tvbox.QuarkEpisodeParser.EpisodePlaybacks> = emptyList(), startEpisode: Int = 1)
+    fun openPlayer(
+        playback: app.panda.tv.model.Playback,
+        title: String,
+        candidates: List<app.panda.tv.model.Playback> = emptyList(),
+        episodes: List<app.panda.tv.tvbox.QuarkEpisodeParser.EpisodePlaybacks> = emptyList(),
+        startEpisode: Int = 1,
+        sourceItem: MediaItem? = null,
+        versions: List<QuarkVersionFile> = emptyList(),
+        currentVersion: String? = null,
+    )
     fun openDetail(id: String)
     fun openPerson(id: String, nameHint: String? = null, photoHint: String? = null)
     fun openPlayer(id: String, episode: Int? = null, episodeKey: String? = null)

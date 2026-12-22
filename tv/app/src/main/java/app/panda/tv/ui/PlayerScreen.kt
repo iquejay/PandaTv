@@ -41,11 +41,15 @@ import app.panda.tv.model.PlaySources
 import app.panda.tv.model.Playback
 import app.panda.tv.model.Quality
 import app.panda.tv.model.Rules
+import app.panda.tv.model.SourceOption
 import app.panda.tv.model.StateAction
 import app.panda.tv.playback.PandaMediaDataSource
 import app.panda.tv.playback.PublicMediaScope
 import app.panda.tv.playback.ChapterHistory
+import app.panda.tv.tvbox.QuarkPlaybackMapper
 import app.panda.tv.tvbox.QuarkPlaybackMapper.toPlayback
+import app.panda.tv.tvbox.QuarkPlayPrepare
+import app.panda.tv.tvbox.QuarkVersionFile
 import app.panda.tv.playback.ChapterMarks
 import app.panda.tv.playback.BufferRules
 import app.panda.tv.playback.BufferSample
@@ -66,6 +70,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
 
+private const val BYPASS_DIRECT = "quark:direct"
+
 internal fun playbackFailureKind(firstFrameRendered: Boolean): FailureKind =
     if (firstFrameRendered) FailureKind.STALL else FailureKind.PROBE
 
@@ -81,6 +87,9 @@ class PlayerScreen(
     bypassCandidates: List<Playback> = emptyList(),
     bypassEpisodes: List<app.panda.tv.tvbox.QuarkEpisodeParser.EpisodePlaybacks> = emptyList(),
     bypassStartEpisode: Int = 1,
+    sourceItem: MediaItem? = null,
+    bypassVersions: List<QuarkVersionFile> = emptyList(),
+    bypassInitialVersion: String? = null,
 ) : Screen(ctx, nav) {
     // bypass 模式：网盘直链走主播放器外壳，跳过内容库取链/剧集/线路/历史写入。
     private val bypass = playback != null
@@ -89,6 +98,12 @@ class PlayerScreen(
     private val bypassTitle: String = bypassTitle
     /** 网盘剧集（≥2 集时非空）。切集时从这里按集号取候选直链，纯内存切换。 */
     private val bypassEpisodes: List<app.panda.tv.tvbox.QuarkEpisodeParser.EpisodePlaybacks> = bypassEpisodes
+    /** 来源豆瓣条目：bypass 播放页用它给弹幕提供真实 workId/title/year/type（续播历史仍用 fid hash）。 */
+    private val bypassMetaItem: MediaItem? = sourceItem
+    /** 同一转存目录里的其它版本文件（电影多版本），线路面板可切换。 */
+    private val bypassVersionFiles: List<QuarkVersionFile> = bypassVersions
+    private var bypassVersionFid: String? = bypassInitialVersion
+    private var bypassVersionPool: List<Playback>? = null
     override fun saveRoute() = super.saveRoute().apply {
         putString("page", "player")
         putString("id", itemId)
@@ -395,7 +410,10 @@ class PlayerScreen(
         danmu.prepare()
         buildLayout()
         buildPlayer()
-        if (bypass) startBypass() else loadAndStart(retry = false, fromSource = null)
+        if (bypass) {
+            rebuildBypassSources()
+            startBypass()
+        } else loadAndStart(retry = false, fromSource = null)
     }
 
     /** bypass 启动：直接用传入的 Playback，跳过内容库取链/剧集/线路/片头探测。 */
@@ -405,7 +423,44 @@ class PlayerScreen(
     private fun bypassPoolAt(ep: Int): List<Playback> =
         if (bypassEpisodes.size > 1) {
             bypassEpisodes.firstOrNull { it.number == ep }?.playbacks ?: emptyList()
-        } else bypassCandidates
+        } else bypassVersionPool ?: bypassCandidates
+
+    private fun versionKey(fid: String) = "quark:file:$fid"
+
+    /** bypass 线路面板：夸克网盘直读 + 同目录其它版本文件。 */
+    private fun rebuildBypassSources() {
+        val options = ArrayList<SourceOption>()
+        options.add(SourceOption(BYPASS_DIRECT, "夸克网盘直读"))
+        bypassVersionFiles.forEach { v ->
+            if (v.fid != bypassVersionFid) options.add(SourceOption(versionKey(v.fid), v.label))
+        }
+        playSources = PlaySources(options, BYPASS_DIRECT)
+    }
+
+    /** 切到同一视频的其它版本文件：重新取该文件直链后按新历史 id 起播。 */
+    private fun switchBypassVersion(version: QuarkVersionFile) {
+        showOsd(TvIcon.REFRESH, Copy.Extra.SWITCHING_LINE)
+        showBuffering(true)
+        val generation = ++loadGeneration
+        scope.launch {
+            val historyId = QuarkPlaybackMapper.historyId(version.fid)
+            val pool = withContext(Dispatchers.IO) {
+                runCatching { nav.app.tvBox.quarkShareKit.resolvePlay(version.fid, version.label).getOrThrow() }
+                    .getOrNull()?.let { QuarkPlayPrepare.playbacksOf(it, historyId) }
+            }
+            if (destroyed || generation != loadGeneration) return@launch
+            if (pool.isNullOrEmpty()) {
+                showBuffering(false)
+                showOsd(TvIcon.LINE, Copy.Extra.LINE_SWITCH_FAILED)
+                return@launch
+            }
+            bypassVersionFid = version.fid
+            bypassVersionPool = pool
+            mediaItem = surrogateItem?.copy(id = historyId) ?: mediaItem
+            rebuildBypassSources()
+            bypassPlay(episode, pool)
+        }
+    }
 
     /**
      * 按集号启动 bypass。多集时从内存数组取该集候选，并更新替身 id 为该集 historyId，
@@ -450,7 +505,7 @@ class PlayerScreen(
             val entry = bypassEpisodes.first { it.number == ep }
             mediaItem = surrogateItem?.copy(id = entry.historyId)
         } else {
-            pb = bypassPlayback ?: return
+            pb = pool.firstOrNull() ?: bypassPlayback ?: return
         }
         val item = mediaItem ?: return
         playbackData = pb.copy(qualities = pool.mapNotNull { it.quality }.distinct().ifEmpty { null })
@@ -1828,15 +1883,13 @@ class PlayerScreen(
     }
 
     private fun syncDanmu() {
-        if (bypass) { danmuBtn.visibility = View.GONE; return }
         Theme.setPillSelected(danmuBtn, danmu.mode != DanmuMode.OFF)
         if (panelMode == Panel.DANMU) panelCaption.text = danmu.status
     }
 
     private fun loadDanmu(retry: Boolean = false) {
-        if (bypass) return
         val item = mediaItem ?: return
-        if (sourceStarted && playingEpisode == episode) danmu.load(item, episode, retry)
+        if (sourceStarted && playingEpisode == episode) danmu.load(item, episode, retry, bypassMetaItem)
     }
 
     private fun stepDanmuSize(delta: Int, wrap: Boolean = false) {
@@ -2002,17 +2055,35 @@ class PlayerScreen(
             }
             Panel.LINES -> {
                 val sources = playSources ?: return
-                val current = sources.list.indexOfFirst { it.key == sources.current }
-                count = sources.list.size + 1
-                selected = if (!sources.manual) 0 else if (current >= 0) current + 1 else -1
-                title = Copy.Extra.LINE
-                label = { index -> if (index == 0) Copy.Extra.AUTOMATIC_LINE else sources.list[index - 1].name }
-                pick = { index ->
-                    if (index != selected || errorBox.visibility == View.VISIBLE) {
-                        exoPlayer?.let { if (it.currentPosition > 0L) resumeAtSec = it.currentPosition / 1000.0 }
-                        showOsd(TvIcon.REFRESH, Copy.Extra.SWITCHING_LINE)
-                        failedCandidates.clear()
-                        loadAndStart(retry = false, fromSource = sources.list.getOrNull(index - 1)?.key, automatic = index == 0)
+                if (bypass) {
+                    val current = sources.list.indexOfFirst { it.key == sources.current }
+                    count = sources.list.size
+                    selected = current
+                    title = Copy.Extra.LINE
+                    label = { index -> sources.list[index].name }
+                    pick = { index ->
+                        val option = sources.list.getOrNull(index)
+                        if (option != null && option.key != sources.current) {
+                            val version = bypassVersionFiles.firstOrNull { versionKey(it.fid) == option.key }
+                            closePanel()
+                            if (version != null) switchBypassVersion(version)
+                        } else {
+                            closePanel()
+                        }
+                    }
+                } else {
+                    val current = sources.list.indexOfFirst { it.key == sources.current }
+                    count = sources.list.size + 1
+                    selected = if (!sources.manual) 0 else if (current >= 0) current + 1 else -1
+                    title = Copy.Extra.LINE
+                    label = { index -> if (index == 0) Copy.Extra.AUTOMATIC_LINE else sources.list[index - 1].name }
+                    pick = { index ->
+                        if (index != selected || errorBox.visibility == View.VISIBLE) {
+                            exoPlayer?.let { if (it.currentPosition > 0L) resumeAtSec = it.currentPosition / 1000.0 }
+                            showOsd(TvIcon.REFRESH, Copy.Extra.SWITCHING_LINE)
+                            failedCandidates.clear()
+                            loadAndStart(retry = false, fromSource = sources.list.getOrNull(index - 1)?.key, automatic = index == 0)
+                        }
                     }
                 }
             }

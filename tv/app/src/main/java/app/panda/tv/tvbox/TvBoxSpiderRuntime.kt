@@ -448,7 +448,7 @@ internal class TvBoxSpiderRuntime(
         if (!site.searchable) return emptyList()
         if (site.isJavaScript()) return parseVodListPayload(js(site, mapOf("action" to "search", "keyword" to keyword, "quick" to quick, "page" to "1")), site.key)
         if (site.type == 3 && plugins != null) {
-            return plugins.call("search", listOf(site.key, keyword, quick.toString()), Array<TvBoxVod>::class.java, approvedPlugin(site), SEARCH_PLUGIN_TIMEOUT_MS)
+            return plugins.call("search", listOf(site.key, keyword, quick.toString()), Array<TvBoxVod>::class.java, approvedPlugin(site), pluginCallTimeoutMs(site))
                 ?.toList().orEmpty()
         }
         return when (site.type) {
@@ -475,7 +475,7 @@ internal class TvBoxSpiderRuntime(
         if (site.isUnsupportedScriptSite()) throw IOException("不支持的 TVBox 脚本地址")
         if (site.isJavaScript()) return parseVodListPayload(js(site, mapOf("action" to "detail", "id" to vodId)), site.key).firstOrNull()
         if (site.type == 3 && plugins != null) {
-            return plugins.call("detail", listOf(site.key, vodId), TvBoxVod::class.java, approvedPlugin(site), SEARCH_PLUGIN_TIMEOUT_MS)
+            return plugins.call("detail", listOf(site.key, vodId), TvBoxVod::class.java, approvedPlugin(site), pluginCallTimeoutMs(site))
         }
         val parsed = when (site.type) {
             3 -> {
@@ -848,6 +848,10 @@ internal class TvBoxSpiderRuntime(
         }
     }
 
+    /** 内置夸克插件要读网盘目录/转链轮询，9s 通用超时不够；其它插件保持原值。 */
+    private fun pluginCallTimeoutMs(site: TvBoxSite): Long =
+        if (site.key == BUILTIN_QUARK_SITE_KEY) QUARK_PLUGIN_TIMEOUT_MS else SEARCH_PLUGIN_TIMEOUT_MS
+
     companion object {
         internal fun jarHttpClient(client: OkHttpClient): OkHttpClient = client.newBuilder()
             .followSslRedirects(false)
@@ -856,6 +860,7 @@ internal class TvBoxSpiderRuntime(
 
         private const val TAG = "PandaTvBox"
         private const val SEARCH_PLUGIN_TIMEOUT_MS = 9_000L
+        private const val QUARK_PLUGIN_TIMEOUT_MS = 30_000L
         private const val PLAY_PLUGIN_TIMEOUT_MS = 15_000L
         internal const val PROXY_SCOPE_PARAM = "panda_scope"
         internal const val PROXY_JAR_PARAM = "panda_jar"

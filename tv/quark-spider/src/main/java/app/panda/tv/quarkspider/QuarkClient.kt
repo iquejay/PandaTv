@@ -109,32 +109,96 @@ internal class QuarkClient(private val context: Context) {
 
     /**
      * 在自己网盘里按文件名找已转存的资源。命中后直接对 fid 取链，不经过转存。
-     * 广度优先下钻，最多访问 120 个目录 / 3 层，避免账号文件多时拖慢搜索。
+     * 广度优先下钻，但优先遍历「Padas转存」等转存目录，并收紧预算：
+     * 最多访问 24 个目录 / 3 层，根目录只看转存相关夹 + 6 个其它夹，避免账号文件多时拖慢搜索。
+     * （通常有转存记录的条目走宿主快路径，不进这里。）
      */
     fun searchOwn(query: String): List<OwnHit> {
         val needle = normalize(query)
         if (needle.isEmpty()) return emptyList()
-        val queue = java.util.ArrayDeque<Triple<String, String, Int>>()
-        queue.add(Triple("0", "", 0))
+        val root = listOwn("0") ?: return emptyList()
         val out = ArrayList<OwnHit>()
-        var visited = 0
-        while (queue.isNotEmpty() && visited < 120 && out.size < 12) {
-            val (fid, path, depth) = queue.removeFirst()
-            val children = listOwn(fid) ?: continue
+        val rootDirs = ArrayList<ShareFile>()
+        for (f in root) {
+            val matched = normalize(f.name).contains(needle)
+            if (f.dir) {
+                if (matched) {
+                    val videos = collectOwnVideos(f.fid, 3)
+                    if (videos.isNotEmpty()) out.add(OwnHit(f.fid, f.name, "", videos.size, true))
+                } else {
+                    rootDirs.add(f)
+                }
+            } else if ((f.category == 1 || QuarkEpisodes.isVideoName(f.name)) && matched) {
+                out.add(OwnHit(f.fid, f.name, "", 0, false))
+            }
+            if (out.size >= 12) break
+        }
+        if (out.isNotEmpty()) return out.sortedWith(compareByDescending<OwnHit> { it.isFolder }.thenByDescending { it.videoCount })
+
+        // 转存相关目录优先（尤其「Padas转存 / 分类 / 条目」新布局），其它根目录只取前几个
+        val priority = rootDirs.sortedBy { f ->
+            when {
+                f.name.trim() == "Padas转存" -> 0
+                f.name.contains("转存") || f.name.contains("来自") || f.name.contains("分享") -> 1
+                else -> 2
+            }
+        }
+        var otherRoots = 0
+        val roots = ArrayList<ShareFile>()
+        for (f in priority) {
+            val related = f.name.trim() == "Padas转存" || f.name.contains("转存") || f.name.contains("来自") || f.name.contains("分享")
+            if (!related) {
+                if (otherRoots >= SEARCH_OWN_MAX_OTHER_ROOTS) continue
+                otherRoots++
+            }
+            roots.add(f)
+        }
+
+        var visited = 1 // 根目录已读
+        fun scan(seed: ShareFile, path: String, depth: Int, queue: java.util.ArrayDeque<Triple<String, String, Int>>) {
+            if (visited >= SEARCH_OWN_MAX_DIRS || out.size >= 12) return
+            val children = listOwn(seed.fid) ?: return
             visited++
             for (f in children) {
                 val matched = normalize(f.name).contains(needle)
                 if (f.dir) {
                     if (matched) {
                         val videos = collectOwnVideos(f.fid, 3)
-                        out.add(OwnHit(f.fid, f.name, path, videos.size, true))
+                        if (videos.isNotEmpty()) out.add(OwnHit(f.fid, f.name, path, videos.size, true))
                     } else if (depth < 3) {
                         queue.add(Triple(f.fid, if (path.isEmpty()) f.name else "$path/${f.name}", depth + 1))
                     }
                 } else if ((f.category == 1 || QuarkEpisodes.isVideoName(f.name)) && matched) {
                     out.add(OwnHit(f.fid, f.name, path, 0, false))
                 }
-                if (out.size >= 12) break
+                if (out.size >= 12) return
+            }
+        }
+
+        // 先完整走完「Padas转存」这棵子树（分类 → 条目），再看其它根目录
+        val ordered = roots.sortedBy { if (it.name.trim() == "Padas转存") 0 else 1 }
+        for (seed in ordered) {
+            if (visited >= SEARCH_OWN_MAX_DIRS || out.size >= 12) break
+            val queue = java.util.ArrayDeque<Triple<String, String, Int>>()
+            scan(seed, seed.name, 1, queue)
+            while (queue.isNotEmpty() && visited < SEARCH_OWN_MAX_DIRS && out.size < 12) {
+                val (fid, path, depth) = queue.removeFirst()
+                val children = listOwn(fid) ?: continue
+                visited++
+                for (f in children) {
+                    val matched = normalize(f.name).contains(needle)
+                    if (f.dir) {
+                        if (matched) {
+                            val videos = collectOwnVideos(f.fid, 3)
+                            if (videos.isNotEmpty()) out.add(OwnHit(f.fid, f.name, path, videos.size, true))
+                        } else if (depth < 3) {
+                            queue.add(Triple(f.fid, "$path/${f.name}", depth + 1))
+                        }
+                    } else if ((f.category == 1 || QuarkEpisodes.isVideoName(f.name)) && matched) {
+                        out.add(OwnHit(f.fid, f.name, path, 0, false))
+                    }
+                    if (out.size >= 12) break
+                }
             }
         }
         return out.sortedWith(compareByDescending<OwnHit> { it.isFolder }.thenByDescending { it.videoCount })
@@ -587,6 +651,8 @@ internal class QuarkClient(private val context: Context) {
 
     companion object {
         private const val BASE = "https://drive-pc.quark.cn/1/clouddrive"
+        private const val SEARCH_OWN_MAX_DIRS = 24
+        private const val SEARCH_OWN_MAX_OTHER_ROOTS = 6
         const val UA_BROWSER =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     }

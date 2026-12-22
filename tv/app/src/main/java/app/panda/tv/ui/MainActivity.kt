@@ -595,9 +595,30 @@ class MainActivity : Activity(), Navigator {
         pushScreen(MyQuarkScreen(this, this))
     }
 
-    override fun openPlayer(playback: Playback, title: String, candidates: List<Playback>, episodes: List<app.panda.tv.tvbox.QuarkEpisodeParser.EpisodePlaybacks>, startEpisode: Int) {
+    override fun openPlayer(
+        playback: Playback,
+        title: String,
+        candidates: List<Playback>,
+        episodes: List<app.panda.tv.tvbox.QuarkEpisodeParser.EpisodePlaybacks>,
+        startEpisode: Int,
+        sourceItem: app.panda.tv.model.MediaItem?,
+        versions: List<app.panda.tv.tvbox.QuarkVersionFile>,
+        currentVersion: String?,
+    ) {
         if (title.isEmpty()) return
-        pushScreen(PlayerScreen(this, this, playback = playback, bypassTitle = title, bypassCandidates = candidates, bypassEpisodes = episodes, bypassStartEpisode = startEpisode))
+        pushScreen(
+            PlayerScreen(
+                this, this,
+                playback = playback,
+                bypassTitle = title,
+                bypassCandidates = candidates,
+                bypassEpisodes = episodes,
+                bypassStartEpisode = startEpisode,
+                sourceItem = sourceItem,
+                bypassVersions = versions,
+                bypassInitialVersion = currentVersion,
+            ),
+        )
     }
 
     override fun openDetail(id: String) {

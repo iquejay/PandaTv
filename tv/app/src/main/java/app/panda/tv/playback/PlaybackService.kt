@@ -2277,6 +2277,11 @@ class PlaybackService(
             // 仅对手动选中的夸克放宽，其余源保持原预算。
             val searchBudgetMs = if (routeIdOf(sourceKey) == BUILTIN_QUARK_SITE_KEY) QUARK_SEARCH_MS else catalogueTimeoutMs.toLong()
             val deadline = asked + searchBudgetMs
+            // 内置夸克源快路径：先按本地转存记录 / 我网盘目录直读目标（own: 前缀只读该目录），
+            // 跳过插件 searchOwn 全盘遍历；无命中再回退插件搜索。
+            val savedVod = if (site.key == BUILTIN_QUARK_SITE_KEY) {
+                runCatching { resolver.quarkSavedVod(item) }.getOrNull()
+            } else null
 
             suspend fun <T> runCustomCall(remainingMs: Long, block: () -> T): T {
                 if (remainingMs <= 0L) throw IllegalStateException("片源响应超时")
@@ -2321,7 +2326,8 @@ class PlaybackService(
                 searchLoop@ for ((termIndex, term) in terms.withIndex()) {
                     val remainingForSearch = deadline - catalogueClock()
                     if (termIndex > 0 && remainingForSearch < 1_000L) break@searchLoop
-                    val list = runCustomCall(remainingForSearch) { resolver.search(site, term, quick = true) }
+                    val list = if (savedVod != null && termIndex == 0) listOf(savedVod)
+                    else runCustomCall(remainingForSearch) { resolver.search(site, term, quick = true) }
                     synchronized(lock) { successes++ }
                     val matching = list.asSequence()
                         .filter { PlaybackMatchers.matchTvBoxTitleLoose(item, toRawVod(it), hints) != null }

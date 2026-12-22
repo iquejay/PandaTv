@@ -179,10 +179,15 @@ internal class DanmuView(
         }
     }
 
-    fun load(item: MediaItem, episode: Int, retry: Boolean = false) {
+    /**
+     * [meta]：可选的真实条目（bypass 网盘直读时替身 item 的 id 是 fid 历史号，标题是文件名）；
+     * 传入后弹幕用真实豆瓣 id/标题/年份/类型匹配，而播放历史仍按播放器 item.id 记。
+     */
+    fun load(item: MediaItem, episode: Int, retry: Boolean = false, meta: MediaItem? = null) {
         if (mode == DanmuMode.OFF) return
         prepare()
-        val key = item.id to episode
+        val source = meta ?: item
+        val key = source.id to episode
         if (current == key && !retry) {
             updatePosition(player()?.currentPosition ?: 0L)
             return
@@ -190,9 +195,9 @@ internal class DanmuView(
         clear()
         current = key
         query = mapOf(
-            "workId" to item.id, "title" to item.title, "originalTitle" to item.originalTitle,
-            "type" to item.type.wire, "year" to item.year, "episode" to episode,
-            "episodeTitle" to item.episodeTitles?.getOrNull(episode - 1),
+            "workId" to source.id, "title" to source.title, "originalTitle" to source.originalTitle,
+            "type" to source.type.wire, "year" to source.year, "episode" to episode,
+            "episodeTitle" to (item.episodeTitles?.getOrNull(episode - 1) ?: source.episodeTitles?.getOrNull(episode - 1)),
         ).filterValues { it != null }
         updatePosition(player()?.currentPosition ?: 0L, forceSync = true)
     }

@@ -20,12 +20,15 @@ import app.panda.tv.model.Copy
 import app.panda.tv.model.Credit
 import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
+import app.panda.tv.model.Playback
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
 import app.panda.tv.tvbox.MediaHit
 import app.panda.tv.tvbox.QuarkEpisodeParser
 import app.panda.tv.tvbox.QuarkSaveLayout
+import app.panda.tv.tvbox.QuarkShareKit
 import app.panda.tv.tvbox.QuarkTransferStore
+import app.panda.tv.tvbox.QuarkVersionFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -629,8 +632,28 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
             }
             quarkStatus = null
             renderQuark(item)
-            nav.openPlayer(playbacks.first(), entry.file.name, playbacks)
+            openQuarkPlayer(item, entry.file, playbacks)
         }
+    }
+
+    /**
+     * 进入 bypass 播放页：透传豆瓣条目（弹幕 workId/标题/年份）与同一转存目录的其它版本文件
+     * （线路面板可切 4K/1080P 等版本）。
+     */
+    private fun openQuarkPlayer(item: MediaItem, file: QuarkShareKit.QuarkFile, playbacks: List<Playback>) {
+        if (playbacks.isEmpty()) return
+        val match = quarkMatch
+        val versions = if (match != null && match.unitLabel == "视频" && match.entries.size > 1) {
+            match.entries.map { QuarkVersionFile(it.file.fid, it.label) }
+        } else emptyList()
+        nav.openPlayer(
+            playbacks.first(),
+            file.name,
+            playbacks,
+            sourceItem = item,
+            versions = versions,
+            currentVersion = file.fid,
+        )
     }
 
     private fun playSavedVideo(item: MediaItem, onDone: (Boolean) -> Unit = {}) {
@@ -640,7 +663,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
             val playbacks = runCatching { DetailSourceHub.resolveFile(nav.app.tvBox.quarkShareKit, video) }.getOrDefault(emptyList())
             if (destroyed) return@launch
             onDone(playbacks.isNotEmpty())
-            if (playbacks.isNotEmpty()) nav.openPlayer(playbacks.first(), video.name, playbacks)
+            if (playbacks.isNotEmpty()) openQuarkPlayer(item, video, playbacks)
         }
     }
 

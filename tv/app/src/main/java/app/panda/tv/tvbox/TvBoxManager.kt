@@ -2,8 +2,10 @@ package app.panda.tv.tvbox
 
 import android.content.Context
 import android.os.Environment
+import android.util.Base64
 import android.util.Log
 import app.panda.tv.model.Json
+import app.panda.tv.model.MediaItem
 import app.panda.tv.net.PublicNetwork
 import app.panda.tv.playback.RemoteManifest
 import kotlinx.coroutines.CancellationException
@@ -44,6 +46,11 @@ interface CustomRouteResolver {
     fun manualOnlySources(): List<Pair<String, String>> = emptyList()
     /** 源体检排序键（越小越先尝试）；null 表示未检测/已过期，按 UNKNOWN 档处理。 */
     fun sourceHealthOrder(key: String): Long? = null
+    /**
+     * 内置夸克网盘「我的网盘」快路径：按转存记录/网盘目录匹配返回 own: 前缀 vod（交给 detail 只读该目录），
+     * 跳过插件全盘 searchOwn；无命中返回 null，调用方回退插件搜索。
+     */
+    suspend fun quarkSavedVod(item: MediaItem): TvBoxVod? = null
 }
 
 /**
@@ -300,6 +307,17 @@ class TvBoxManager(
     )
 
     override suspend fun loadActiveConfig(): TvBoxConfig? = loadActiveConfig(forceReload = false)
+
+    override suspend fun quarkSavedVod(item: MediaItem): TvBoxVod? {
+        val saved = QuarkOwnLookup.find(quarkShareKit, quarkTransferStore, item.id, item.title) ?: return null
+        val name64 = Base64.encodeToString(
+            saved.name.toByteArray(Charsets.UTF_8),
+            Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
+        )
+        val id = "own:${saved.fid}|$name64|${if (saved.isFolder) "1" else "0"}"
+        Log.i(TAG, "[quark] saved-vod fast-path item=${item.id} fid=${saved.fid} folder=${saved.isFolder} name=${saved.name.take(30)}")
+        return TvBoxVod(id = id, name = item.title, year = item.year?.toString().orEmpty())
+    }
 
     override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> =
         runtime.search(site, keyword, quick)
