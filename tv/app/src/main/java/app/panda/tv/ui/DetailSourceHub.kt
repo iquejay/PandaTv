@@ -65,7 +65,11 @@ object DetailSourceHub {
         }
     }
 
-    /** 懒探测：并行（6 并发、限时 12s）搜各站点，只收有结果且片名对得上的站点。 */
+    /**
+     * 懒探测：并行（6 并发、限时 15s）搜各站点，只收搜得到、片名对得上且真有可播集的站点。
+     * 注意：很多采集站/聚合线路的搜索结果不带 playUrl，需要补一次 detail 才能拿到选集；
+     * 补完仍没有可播集的线路视为不可用、不展示。
+     */
     suspend fun probeSites(tvBox: TvBoxManager, title: String): List<SiteLine> {
         val sites = withContext(Dispatchers.IO) {
             runCatching { tvBox.loadActiveConfigBlocking()?.sites }.getOrNull().orEmpty()
@@ -75,7 +79,7 @@ object DetailSourceHub {
         if (sites.isEmpty() || title.isBlank()) return emptyList()
         val needle = normalize(title)
         val found = java.util.Collections.synchronizedList(mutableListOf<Pair<Int, SiteLine>>())
-        withTimeoutOrNull(12_000) {
+        withTimeoutOrNull(15_000) {
             coroutineScope {
                 val gate = Semaphore(6)
                 sites.mapIndexed { idx, site ->
@@ -89,7 +93,19 @@ object DetailSourceHub {
                                 val n = normalize(it.name)
                                 n.isNotBlank() && (n.contains(needle) || needle.contains(n))
                             } ?: return@withPermit
-                            found.add(idx to SiteLine(site, ship, episodesOf(ship)))
+                            var vod = ship
+                            var eps = episodesOf(ship)
+                            if (eps.isEmpty()) {
+                                val full = withTimeoutOrNull(6_000) {
+                                    runCatching { tvBox.detail(site, ship.id) }.getOrNull()
+                                }
+                                if (full != null) {
+                                    vod = full
+                                    eps = episodesOf(full)
+                                }
+                            }
+                            if (eps.isEmpty()) return@withPermit
+                            found.add(idx to SiteLine(site, vod, eps))
                         }
                     }
                 }.awaitAll()

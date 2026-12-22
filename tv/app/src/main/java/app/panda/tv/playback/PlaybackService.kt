@@ -909,19 +909,23 @@ class PlaybackService(
 
     suspend fun prepareItem(item: MediaItem, episode: Int, hints: WorkHints = WorkHints(), resume: Boolean = false, episodeKey: String? = null): MediaItem = withCurrentRoutes {
         require(episode in 1..10000) { Copy.Extra.INVALID_INPUT }
-        var prepared = availability(item, hints, candidates(item, hints, complete = false)).applyTo(item)
+        // 详情页线路 tab 指定的具体站点（或手动源）同样适用于开播前置检查：
+        // 只查该源，避免整池并发搜索挤占 JS 线程把指定源拖到超时。
+        val chosen = synchronized(lock) { preferred[item.id] }
+            ?.takeIf { it.startsWith("tvbox:") || customRoutes?.isManualOnlySource(it) == true }
+        var prepared = availability(item, hints, candidates(item, hints, complete = false, from = chosen)).applyTo(item)
         fun carriesRequestedEpisode(value: MediaItem) = if (episodeKey != null) {
             value.episodeKeys?.contains(episodeKey) == true
         } else Rules.episodeToPlay(value, episode) == episode
         if (!carriesRequestedEpisode(prepared)) {
-            val search = candidates(item, hints, complete = true)
+            val search = candidates(item, hints, complete = true, from = chosen)
             prepared = availability(item, hints, search).applyTo(item)
             if ((resume || episodeKey != null) && !carriesRequestedEpisode(prepared)) search.defaultRulesError?.let { throw it }
         }
         if (!resume && episodeKey != null && prepared.episodeKeys?.contains(episodeKey) != true) throw IllegalStateException(Copy.Extra.NO_EPISODE)
         // Catalogue presence for the work is insufficient when this episode is
         // missing, especially for series that are still being released.
-        attempts(prepared, if (resume || episodeKey != null) Rules.episodeToPlay(prepared, episode, episodeKey) else episode, hints)
+        attempts(prepared, if (resume || episodeKey != null) Rules.episodeToPlay(prepared, episode, episodeKey) else episode, hints, from = chosen)
         prepared
     }
 
@@ -1893,9 +1897,10 @@ class PlaybackService(
     }
 
     private suspend fun candidates(item: MediaItem, hints: WorkHints, complete: Boolean, preview: Boolean = false, from: String? = null): CandidateSearch = withCurrentRoutes { version ->
-        // 「仅手动」源（内置夸克网盘）不进自动目录缓存：单独命名缓存键，只在线路面板手动选中（from 命中）时按需搜索。
-        val manualFrom = from?.takeIf { customRoutes?.isManualOnlySource(it) == true }
-        val key = workKey(item, hints, version) + if (manualFrom != null) "|m:$manualFrom" else ""
+        // 指定源（仅手动源如内置夸克网盘，或详情页线路 tab 选中的具体站点）不进自动目录缓存：
+        // 单独命名缓存键，只按该源搜索，避免铺开整池把指定源挤超时。
+        val scopedFrom = from?.takeIf { customRoutes?.isManualOnlySource(it) == true || it.startsWith("tvbox:") }
+        val key = workKey(item, hints, version) + if (scopedFrom != null) "|m:$scopedFrom" else ""
         var start = false
         val lookup = synchronized(lock) {
             val now = catalogueClock()
@@ -1906,7 +1911,7 @@ class PlaybackService(
         }
         if (start) searchScope.launch {
             try {
-                val result = searchCandidates(item, hints, lookup, from = manualFrom, preview = { items ->
+                val result = searchCandidates(item, hints, lookup, from = scopedFrom, preview = { items ->
                     lookup.preview.complete(CandidateSearch(items, pending = true, version = version))
                 }) { early ->
                     val head = CandidateSearch(early, pending = true, version = version)
@@ -2046,7 +2051,8 @@ class PlaybackService(
         if (order?.isEmpty() == true) throw IllegalStateException(Copy.Extra.NO_ENABLED_ROUTES)
         val useDefault = if (order != null) null in order else resolver?.usesBuiltInRoutes() != false
         val useCustom = if (order != null) order.any { it != null } else resolver?.hasActiveRoute() == true
-        if (from != null && resolver != null && resolver.isManualOnlySource(from)) {
+        if (from != null && resolver != null && (resolver.isManualOnlySource(from) || from.startsWith("tvbox:"))) {
+            // 详情页线路 tab 指定了具体站点（或手动源）：只查该源，不铺开整池，避免并发挤占把指定源挤超时。
             return CandidateSearch(searchCustomRouteCandidates(resolver, item, hints, order, lookup, from = from, early = early))
         }
         if (resolver == null || !useCustom) return CandidateSearch(
@@ -2161,8 +2167,14 @@ class PlaybackService(
     private fun selectTvBoxSites(all: List<TvBoxSite>, loggedInDrives: Set<CloudDriveProvider>, from: String? = null): List<TvBoxSite> {
         // 「仅手动」源（内置夸克网盘）：自动模式一律排除；只有手动选中（from 命中该源）时只放行它自己。
         val manual = from?.takeIf { customRoutes?.isManualOnlySource(it) == true }
-        val pool = if (manual != null) all.filter { it.manualOnly && "tvbox:${it.key}" == manual }
-        else all.filter { !it.manualOnly }
+        // 详情页线路 tab 指定具体站点（tvbox:<siteKey>，非分线路 /line/ 形式）：自动模式只查这一个站点。
+        val chosen = from?.takeIf { it.startsWith("tvbox:") && !it.contains("/line/") }
+            ?.removePrefix("tvbox:")
+        val pool = when {
+            manual != null -> all.filter { it.manualOnly && "tvbox:${it.key}" == manual }
+            chosen != null -> all.filter { !it.manualOnly && it.key == chosen }
+            else -> all.filter { !it.manualOnly }
+        }
         val eligible = pool.filter { it.searchable && it.type in setOf(0, 1, 3, 4) && !isUtilityTvBoxSite(it) }
             .ifEmpty {
                 if (manual != null) emptyList()
