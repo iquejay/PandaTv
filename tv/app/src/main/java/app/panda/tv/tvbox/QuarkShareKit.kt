@@ -85,10 +85,16 @@ class QuarkShareKit(
     }
 
     /**
-     * 转存整个分享链接到自己的网盘（默认根目录）。
+     * 转存整个分享链接到自己的网盘。
+     * [toPdirFid] 目标目录 fid（默认 "0" 根目录）；[targetLabel] 仅用于成功文案（如「我的网盘 / Padas转存 / 电影」）。
      * 线程安全、串行执行；失效链接会在第一步被剔除并返回 ok=false。
      */
-    suspend fun saveShare(shareUrl: String, passcode: String = ""): SaveResult = withContext(Dispatchers.IO) {
+    suspend fun saveShare(
+        shareUrl: String,
+        passcode: String = "",
+        toPdirFid: String = "0",
+        targetLabel: String = "",
+    ): SaveResult = withContext(Dispatchers.IO) {
         saveMutex.withLock {
             runCatching {
                 val cookie = requireCookie()
@@ -135,7 +141,7 @@ class QuarkShareKit(
                     body = linkedMapOf(
                         "fid_list" to fidList,
                         "fid_token_list" to tokenList,
-                        "to_pdir_fid" to "0",
+                        "to_pdir_fid" to toPdirFid.ifBlank { "0" },
                         "pwd_id" to pwdId,
                         "stoken" to stoken,
                         "pdir_fid" to "0",
@@ -163,13 +169,44 @@ class QuarkShareKit(
                     ok = true,
                     title = title,
                     savedCount = fidList.size,
-                    msg = "转存成功，已存入「我的网盘 / 来自:分享」",
+                    msg = "转存成功，已存入「${targetLabel.ifBlank { "我的网盘 / 来自:分享" }}」",
                     topFids = topFids,
                 )
             }.getOrElse { e ->
                 if (e is NotLoggedInException) throw e
                 SaveResult(false, msg = "转存失败：${e.message ?: "网络异常"}")
             }
+        }
+    }
+
+    /**
+     * 确保 [parentFid] 下存在名为 [name] 的目录：已有则复用，没有则创建（按需建目录）。
+     * POST /1/clouddrive/file —— 已用真机凭证实测（创建后 file/sort 可见）。
+     */
+    suspend fun ensureDir(parentFid: String, name: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cookie = requireCookie()
+            val existing = listFiles(parentFid).getOrThrow().firstOrNull { it.dir && it.name.trim() == name }
+            if (existing != null) return@runCatching existing.fid
+            val root = postJson(
+                path = "$BASE/file",
+                body = linkedMapOf(
+                    "pdir_fid" to parentFid,
+                    "file_name" to name,
+                    "dir_path" to "",
+                    "size" to 0,
+                ),
+                cookie = cookie,
+                referer = "https://pan.quark.cn/",
+            )
+            if (statusOf(root) != 200) {
+                error(Json.text(Json.row(root)["message"]) ?: "创建目录失败")
+            }
+            val created = Json.text(Json.row(root["data"])["fid"]).orEmpty()
+            if (created.isNotBlank()) return@runCatching created
+            // 少数情况下创建接口不回 fid：再列一次
+            listFiles(parentFid).getOrThrow().firstOrNull { it.dir && it.name.trim() == name }?.fid
+                ?: error("目录已创建但未找到「$name」")
         }
     }
 

@@ -111,6 +111,20 @@ class DetailSourceHubTest {
     }
 
     @Test
+    fun `diskMatch finds title under Padas categorized folders`() = runBlocking {
+        val responses = mapOf(
+            "0" to fileJson(row("padas", "Padas转存", dir = true)),
+            "padas" to fileJson(row("cat-movie", "电影", dir = true)),
+            "cat-movie" to fileJson(row("film", "欢迎来龙餐馆 (2026)", dir = true)),
+            "film" to fileJson(row("v1", "欢迎来龙餐馆.4K.mkv", dir = false)),
+        )
+        val match = DetailSourceHub.diskMatch(kit(responses), "欢迎来龙餐馆")
+        assertNotNull(match)
+        assertEquals("视频", match!!.unitLabel)
+        assertEquals("v1", match.entries.first().file.fid)
+    }
+
+    @Test
     fun `diskMatch still finds normally named drama folder and aggregates episodes`() = runBlocking {
         val responses = mapOf(
             "0" to fileJson(row("dir-star", "来自星星的你 (2013)【2025-04-09】", dir = true)),

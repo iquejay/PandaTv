@@ -1,11 +1,13 @@
 package app.panda.tv.ui
 
+import app.panda.tv.model.MediaItem
 import app.panda.tv.model.Playback
 import app.panda.tv.model.Quality
 import app.panda.tv.tvbox.MediaHit
 import app.panda.tv.tvbox.QuarkEpisodeParser
 import app.panda.tv.tvbox.QuarkPlaybackMapper
 import app.panda.tv.tvbox.QuarkPlaybackMapper.toPlayback
+import app.panda.tv.tvbox.QuarkSaveLayout
 import app.panda.tv.tvbox.QuarkShareKit
 import app.panda.tv.tvbox.QuarkTransferStore
 import app.panda.tv.tvbox.TvBoxManager
@@ -47,10 +49,12 @@ object DetailSourceHub {
         /** 转存任务返回的顶层 fid（目录或单个视频），用于持久化后再次进入直接读盘。 */
         val topFid: String = "",
         val isDir: Boolean = false,
+        /** 实际落点文案，如「我的网盘 / Padas转存 / 电影」。 */
+        val savedTo: String = "",
     )
 
     private fun normalize(s: String): String =
-        s.lowercase().replace(Regex("[\\s·\\-_：:，,。.（）()【】\\[\\]《》!！?？]"), "")
+        s.lowercase().replace(Regex("[\\s·\\-_：:，,。.（）()【】\\[\\]《》!！?？@丨|]"), "")
 
     /** 从 TVBox 站点的 playFrom/playUrl 取第一条线路的集 url 列表。 */
     fun episodesOf(vod: TvBoxVod): List<String> {
@@ -150,6 +154,14 @@ object DetailSourceHub {
         root.filter { it.dir && (it.name.contains("来自") || it.name.contains("分享")) }.forEach { stash ->
             runCatching { kit.listFiles(stash.fid).getOrNull() }.getOrNull().orEmpty().forEach { consider(it) }
         }
+        // 新布局：Padas转存 / 分类（电影、电视剧…）/ 条目目录
+        QuarkSaveLayout.pickRootDir(root)?.let { saveRoot ->
+            runCatching { kit.listFiles(saveRoot.fid).getOrNull() }.getOrNull().orEmpty()
+                .filter { it.dir }
+                .forEach { categoryDir ->
+                    runCatching { kit.listFiles(categoryDir.fid).getOrNull() }.getOrNull().orEmpty().forEach { consider(it) }
+                }
+        }
         bestDir?.first?.let { dir ->
             val children = runCatching { kit.listFiles(dir.fid).getOrNull() }.getOrNull().orEmpty()
             val videos = collectVideos(kit, children)
@@ -204,11 +216,16 @@ object DetailSourceHub {
         }.take(6)
     }
 
-    /** 一键转存：解析分享链接 → 存到我的网盘 → 找到首个可播视频（并返回顶层 fid 供持久化）。 */
-    suspend fun transfer(kit: QuarkShareKit, hit: MediaHit): TransferOutcome {
+    /**
+     * 一键转存：解析分享链接 → 存到「我的网盘 / Padas转存 / 分类」（按需建目录）
+     * → 找到首个可播视频（并返回顶层 fid 供持久化）。
+     */
+    suspend fun transfer(kit: QuarkShareKit, hit: MediaHit, item: MediaItem): TransferOutcome {
         val link = withContext(Dispatchers.IO) { WpzSouSearch().resolveLink(hit.id) }
             .getOrElse { return TransferOutcome(false, "转链失败：${it.message ?: "资源失效"}") }
-        val saved = runCatching { kit.saveShare(link) }
+        val target = runCatching { QuarkSaveLayout.resolveTarget(kit, item) }.getOrNull()
+            ?: QuarkSaveLayout.Target("0", QuarkSaveLayout.categoryFor(item), "0", "我的网盘")
+        val saved = runCatching { kit.saveShare(link, toPdirFid = target.dirFid, targetLabel = target.label) }
             .getOrElse { return TransferOutcome(false, it.message ?: "转存失败") }
         if (!saved.ok) return TransferOutcome(false, saved.msg)
         val savedName = saved.title.ifBlank { hit.title }
@@ -243,6 +260,7 @@ object DetailSourceHub {
             title = savedName,
             topFid = topFid,
             isDir = isDir,
+            savedTo = target.label,
         )
     }
 

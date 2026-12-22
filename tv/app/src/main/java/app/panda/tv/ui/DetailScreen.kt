@@ -24,6 +24,7 @@ import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
 import app.panda.tv.tvbox.MediaHit
 import app.panda.tv.tvbox.QuarkEpisodeParser
+import app.panda.tv.tvbox.QuarkSaveLayout
 import app.panda.tv.tvbox.QuarkTransferStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -745,11 +746,11 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
     private fun startQuarkTransfer(item: MediaItem, hit: MediaHit) {
         if (quarkSavingId != null) return
         quarkSavingId = hit.id
-        quarkStatus = "转存中：解析分享链接 → 写入「我的网盘 / 来自:分享」…"
+        quarkStatus = "转存中：解析分享链接 → 写入「我的网盘 / ${QuarkSaveLayout.ROOT_DIR} / ${QuarkSaveLayout.categoryFor(item)}」…"
         renderQuark(item)
         scope.launch {
             val kit = nav.app.tvBox.quarkShareKit
-            val out = runCatching { DetailSourceHub.transfer(kit, hit) }
+            val out = runCatching { DetailSourceHub.transfer(kit, hit, item) }
                 .getOrElse { DetailSourceHub.TransferOutcome(false, it.message ?: "网络异常") }
             if (destroyed) return@launch
             quarkSavingId = null
@@ -784,7 +785,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
                 quarkMatch = m
                 quarkMatchFromRecord = byRecord != null
             }
-            quarkStatus = "已转存到「我的网盘 / 来自:分享」，正在起播第 1 集…"
+            quarkStatus = "已转存到「${out.savedTo.ifBlank { "我的网盘" }}」，正在起播第 1 集…"
             renderQuark(item)
             playSavedVideo(item) { ok ->
                 if (!destroyed) {
