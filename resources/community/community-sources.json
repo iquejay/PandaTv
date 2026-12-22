@@ -1,7 +1,7 @@
 {
   "version": 1,
   "updatedAt": "2026-12-22",
-  "note": "社区公开分享的第三方源清单（仅供手动添加，不随 App 打包）。status 由使用者维护：untried=未试/enabled=启用中/disabled=手动禁用/dead=已失效。2026-12-22 通过系统 python 做了 HTTP 直连体检，并在小米电视挂载 5 个可达源（见各条 notes）。 站点级体检见 community-health-report.json（health_check.py 生成，独立文件）。",
+  "note": "社区公开分享的第三方源清单（仅供手动添加，不随 App 打包）。status 由使用者维护：untried=未试/enabled=启用中/disabled=手动禁用/dead=已失效。2026-12-22 通过系统 python 做了 HTTP 直连体检，并在小米电视挂载 5 个可达源（见各条 notes）。 站点级体检见 community-health-report.json（health_check.py 生成，独立文件）。 2026-12-22 纳入 qist/tvbox（7 影视配置 + 1 仓 + 5 直播，详见 qist-tvbox.md；含成人站配置不收录）。",
   "entries": [
     {
       "id": "xhz-4k",
@@ -154,6 +154,97 @@
       "lastChecked": null
     },
     {
+      "id": "qist-jsm",
+      "name": "qist · jsm 家庭电视配置",
+      "category": "vod",
+      "url": "https://qist.wyfc.qzz.io/jsm.json",
+      "tags": [
+        "点播+直播",
+        "需插件授权"
+      ],
+      "notes": "qist/tvbox 主推（js.json+0826.json 合集）；153站: HTTP采集17(实测9 ok)/csp插件108/ESM JS16(不兼容)/PY12(不支持)；spider=./jar/spider.jar(1.77MB,md5一致)；含5直播+8解析；gh raw 被重置, 走 CF 镜像 29/29 可达；详见 qist-tvbox.md",
+      "status": "untried",
+      "lastChecked": "2026-12-22"
+    },
+    {
+      "id": "qist-dianshi",
+      "name": "qist · dianshi 自用电视配置",
+      "category": "vod",
+      "url": "https://qist.wyfc.qzz.io/dianshi.json",
+      "tags": [
+        "点播+直播",
+        "需插件授权"
+      ],
+      "notes": "154站: HTTP采集17/csp108/JS17/PY12；spider.jar；1直播+8解析；镜像可达；详见 qist-tvbox.md",
+      "status": "untried",
+      "lastChecked": "2026-12-22"
+    },
+    {
+      "id": "qist-0825",
+      "name": "qist · 0825 小而精配置",
+      "category": "vod",
+      "url": "https://qist.wyfc.qzz.io/0825.json",
+      "tags": [
+        "点播",
+        "需插件授权"
+      ],
+      "notes": "135站: HTTP采集7(实测3 ok)/csp106/JS22；spider=./jar/pg_spider.jar(2.97MB,md5一致)；部分源需代理",
+      "status": "untried",
+      "lastChecked": "2026-12-22"
+    },
+    {
+      "id": "qist-0827",
+      "name": "qist · 0827 FongMi 风格",
+      "category": "vod",
+      "url": "https://qist.wyfc.qzz.io/0827.json",
+      "tags": [
+        "FongMi风格",
+        "需插件授权"
+      ],
+      "notes": "32站: HTTP采集6(实测3 ok)/csp26；spider=./jar/custom_spider.jar(267KB,md5一致)",
+      "status": "untried",
+      "lastChecked": "2026-12-22"
+    },
+    {
+      "id": "qist-fty",
+      "name": "qist · fty 饭太硬接口",
+      "category": "vod",
+      "url": "https://qist.wyfc.qzz.io/fty.json",
+      "tags": [
+        "饭太硬",
+        "需插件授权"
+      ],
+      "notes": "49站: csp46/JS3；spider=./jar/fan.txt(1.41MB zip, md5一致)；5直播",
+      "status": "untried",
+      "lastChecked": "2026-12-22"
+    },
+    {
+      "id": "qist-367",
+      "name": "qist · 367 摸鱼儿配置",
+      "category": "vod",
+      "url": "https://qist.wyfc.qzz.io/367.json",
+      "tags": [
+        "需插件授权",
+        "中文域名"
+      ],
+      "notes": "106站: csp95/JS8/PY3；spider 指向中文域名我不是.摸鱼儿.top（IDNA 风险, 可能取不到 jar）；1直播+1解析",
+      "status": "untried",
+      "lastChecked": "2026-12-22"
+    },
+    {
+      "id": "qist-js",
+      "name": "qist · js drpy(js) 合集",
+      "category": "vod",
+      "url": "https://qist.wyfc.qzz.io/js.json",
+      "tags": [
+        "JS合集",
+        "不兼容提示"
+      ],
+      "notes": "222站: csp71 + ESM JS151；qist 的 JS 用 import ../lib/dual.js 模块格式, 与 App 内置经典 drpy(var rule) 不兼容(会 JS_ERROR), 仅作记录；spider=pg_spider.jar",
+      "status": "untried",
+      "lastChecked": "2026-12-22"
+    },
+    {
       "id": "ysc-jovian",
       "name": "jovian-zhibai 聚合仓",
       "category": "aggregator",
@@ -231,6 +322,19 @@
       "notes": "各仓站点去重 + 修正 key + 按 csp 类名反查 jar + 按可用性排序",
       "status": "untried",
       "lastChecked": null
+    },
+    {
+      "id": "qist-tvbox",
+      "name": "qist/tvbox（配置合集仓）",
+      "category": "aggregator",
+      "url": "https://github.com/qist/tvbox",
+      "tags": [
+        "聚合",
+        "配置合集"
+      ],
+      "notes": "镜像 https://qist.wyfc.qzz.io/ 可直接当订阅；已单列 7 个影视配置 + 5 个直播清单（qist-*）；9918.json / listx 含成人内容不收录；详见 qist-tvbox.md",
+      "status": "untried",
+      "lastChecked": "2026-12-22"
     },
     {
       "id": "plugin-fongmi-catvod",
@@ -341,6 +445,75 @@
       "notes": "7136 频道，需靠测活过滤",
       "status": "untried",
       "lastChecked": null
+    },
+    {
+      "id": "qist-live-list",
+      "name": "qist · 直播 list.txt",
+      "category": "live",
+      "url": "https://qist.wyfc.qzz.io/list.txt",
+      "tags": [
+        "直播",
+        "央视/卫视",
+        "txt"
+      ],
+      "notes": "205 行 txt（频道,#genre# 格式）；镜像可达；未逐条测活",
+      "status": "untried",
+      "lastChecked": "2026-12-22"
+    },
+    {
+      "id": "qist-live-m3u",
+      "name": "qist · 直播 list.m3u",
+      "category": "live",
+      "url": "https://qist.wyfc.qzz.io/list.m3u",
+      "tags": [
+        "直播",
+        "m3u"
+      ],
+      "notes": "1649 行 m3u，带 group-title；镜像可达；未逐条测活",
+      "status": "untried",
+      "lastChecked": "2026-12-22"
+    },
+    {
+      "id": "qist-live-itv",
+      "name": "qist · 直播 ITV.txt",
+      "category": "live",
+      "url": "https://qist.wyfc.qzz.io/ITV.txt",
+      "tags": [
+        "直播",
+        "央视频道",
+        "txt"
+      ],
+      "notes": "647 行，央视频道（itv.cmvideo.cn）；镜像可达；未逐条测活",
+      "status": "untried",
+      "lastChecked": "2026-12-22"
+    },
+    {
+      "id": "qist-live-radio",
+      "name": "qist · 电台 radio.txt",
+      "category": "live",
+      "url": "https://qist.wyfc.qzz.io/radio.txt",
+      "tags": [
+        "直播",
+        "电台",
+        "txt"
+      ],
+      "notes": "1484 行，央广/地方电台；镜像可达；未逐条测活",
+      "status": "untried",
+      "lastChecked": "2026-12-22"
+    },
+    {
+      "id": "qist-live-tvboxtv",
+      "name": "qist · 直播 tvboxtv.txt",
+      "category": "live",
+      "url": "https://qist.wyfc.qzz.io/tvboxtv.txt",
+      "tags": [
+        "直播",
+        "多省运营商",
+        "IPv6"
+      ],
+      "notes": "1400 行，多省移动/联通源，含 IPv6 组播，需 IPv6 网络；镜像可达",
+      "status": "untried",
+      "lastChecked": "2026-12-22"
     }
   ]
 }

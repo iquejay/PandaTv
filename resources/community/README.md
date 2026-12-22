@@ -67,3 +67,14 @@
 - `ok` 示例：小盒子「光速资源 1280ms」「豪华资源 2062ms」、夏夏「星源/音乐」系列、小马「爱奇艺/腾讯/优酷/芒果/百度/建安」。
 - `skip-plugin` 是 `csp_*` / JS / 需 jar 的站点，纯 HTTP 无法判定，须在 App 内授权后由源体检页检测（已验证单站可用）。
 - 报告仅记录，**不预置、不自动禁用/移除**；失效站点由使用者在 App「源体检」页自行禁用或移除。
+
+## qist/tvbox 仓库吸收（2026-12-22 02:37–02:52）
+
+仓库：<https://github.com/qist/tvbox>（OK 影视/TVBox 配置合集）。完整评估见 [`qist-tvbox.md`](qist-tvbox.md)；清单已加入 **13 条 `qist-*`**（7 个影视配置 + 1 个仓库 + 5 个直播清单，均 `untried`）。
+
+- 订阅地址统一用 Cloudflare Pages 镜像 **`https://qist.wyfc.qzz.io/`**：实测 29/29 URL HTTP 200（配置/jar/直播/分享目录）；`raw.githubusercontent.com` 在本机全部 Connection reset。
+- **可直接用**：配置里的 HTTP 采集站（jsm 17 个实测 9 ok）与直播 txt/m3u。
+- **需插件授权**：`csp_*` 站依赖 `./jar/spider.jar`、`pg_spider.jar`、`custom_spider.jar`、`fan.txt`（zip 改后缀）；4 个 jar md5 与配置声明一致，dex 含 CatVod `Spider` 基类 → 导入后 App 显示「待授权插件」，线路页确认后下载运行。未真机实测。
+- **不兼容**：`py/` 站（无 Python 运行时）；`js/` 的 ESM 模块脚本（`import ../lib/...`，与内置经典 `var rule` drpy 不兼容）。`rules` 代理 / `doh` / `ads` 字段 App 忽略。
+- **不收录**：`9918.json`（17 个成人站）、`listx.*`（AV 清单）、`js/` 成人脚本、`yo21.txt`（依赖本机代理）、`live/*.txt`（仅本省运营商内网）、`zb.txt`（混公众号推广）。
+- **参考项**：`json/quarkShare.json`（夸克 5 组 21 分享）、`json/ucShare.json`（UC 4 组 4 分享）——其插件「配置中心」用的分享目录格式，App 暂不消费，可作 Phase 2 UC / 网盘资源目录参考。

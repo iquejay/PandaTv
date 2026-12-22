@@ -2,7 +2,7 @@
 
 - 日期：2026-12-21
 - 分支：在 `feature/quark-as-source` 起草；实施时按 Phase 切分支
-- 状态：§七 已全部拍板（2026-12-21 按推荐项）；**Phase 1（§4.0 / §4.1 / §4.3）已实现，`:app:assembleDebug` 通过、全量 328 单测通过；源治理/源体检/直播测活已在模拟器与小米电视真机验证**（见 §10.4）。**夸克源端到端未通过**：真机仅验证到「线路面板出现夸克网盘 + 插件进程启动 + 搜分享/详情聚合」，取链失败后回退，未出夸克画面（需有效分享资源才能验收）。账号历史资源已出画面（App 原生 bypass，见 §10.5）；插件 `own:` 分支数据链路已用真机凭证验证通过，但 GUI 端到端未验收（见 §10.6）。社区源已补做站点级体检（ok21/fail27/插件站211，见 §10.6）。Phase 2–4 未开工
+- 状态：§七 已全部拍板（2026-12-21 按推荐项）；**Phase 1（§4.0 / §4.1 / §4.3）已实现，`:app:assembleDebug` 通过、全量 328 单测通过；源治理/源体检/直播测活已在模拟器与小米电视真机验证**（见 §10.4）。**夸克源端到端未通过**：真机仅验证到「线路面板出现夸克网盘 + 插件进程启动 + 搜分享/详情聚合」，取链失败后回退，未出夸克画面（需有效分享资源才能验收）。账号历史资源已出画面（App 原生 bypass，见 §10.5）；插件 `own:` 分支数据链路已用真机凭证验证通过，但 GUI 端到端未验收（见 §10.6）。社区源已补做站点级体检（ok21/fail27/插件站211，见 §10.6）。2026-12-22 完成 qist/tvbox 仓库吸收评估并新增 13 条 `qist-*` 清单（见 §10.7、`resources/community/qist-tvbox.md`）。Phase 2–4 未开工
 - 前置：`bf296a9` Phase 1 自研夸克插件 `csp_Quark` + 内置源接入
 - 调研：2026-12-21 对网上 4K/高清插件、直播源、影视源的公开调研（见 §九）
 
@@ -432,3 +432,16 @@ interface CloudProviderBackend {
   - 欧歌4K/巧技 配置不可取（连接重置/DNS）；柒豪/牛虎/高天流云/饭太硬为仓库地址或中文域名，需手动取 raw（README 已说明）。
   - `skip-plugin` 是 `csp_*`/JS/需 jar 站点，纯 HTTP 无法判定，须在 App 内授权后由源体检页检测（此前已验证单站 OK·1301ms）。
 - 报告**只记录、不预置、不自动禁用/移除**；失效站由使用者在 App「源体检」页自行处理。README 与 `community-sources.json` 的 notes 已同步摘要。
+
+### 10.7 qist/tvbox 仓库吸收评估（2026-12-22 02:37–02:52）
+
+- 对象：`https://github.com/qist/tvbox`（OK 影视/TVBox 配置合集）。完整评估落独立文件 `resources/community/qist-tvbox.md`；`community-sources.json` 新增 **13 条 `qist-*`**（7 影视配置 + 1 仓库 + 5 直播清单，均 `untried`，不预置、不自动启用）。
+- 订阅地址用 CF Pages 镜像 `https://qist.wyfc.qzz.io/`：实测 29/29 URL HTTP 200（12 配置 + 6 jar + 9 直播 + 2 分享目录）；本机 `raw.githubusercontent.com` 全部 Connection reset。
+- 构成：`jsm/dianshi/js/0825/0827/0821/0826/fty/367` 等配置（32–222 站），混合 HTTP 采集站 + `csp_*` 插件站 + ESM JS 站 + PY 站；jar 通过 `./jar/spider.jar;md5;…`、`pg_spider.jar`、`custom_spider.jar`、`fan.txt`(zip 改后缀) 相对引用；直播 txt/m3u；`json/quarkShare.json` / `ucShare.json` 为网盘分享目录。
+- 兼容结论（对照 PandaTv 现状）：
+  - ✅ HTTP 采集站直接可用：`jsm.json` 17 站实测 **9 ok / 8 fail**；`0825.json` 3/7 ok；`0827.json` 3/6 ok。
+  - ⚠️ `csp_*` 站：导入后标「待授权插件」，线路页确认后由 `SpiderJarTrust` 校验下载运行；4 个 jar md5 与配置声明一致，dex 含 `com/github/catvod/crawler/Spider`（CatVod 兼容基础）；**未真机实测**。
+  - ❌ PY 站（无 Python 运行时）；❌ ESM JS 站（qist 的 `js/` 用 `import ../lib/dual.js` drpy_js 模块，App 内置 classic drpy 明确拒绝 `import/export`，会 JS_ERROR）。
+  - ⚠️ `rules` 代理 / `doh` / `ads` 字段 App 忽略；`367.json` spider 为中文域名（IDNA 风险）。
+- 不收录：`9918.json`（含 17 个成人站）、`listx.txt/listx.m3u`（AV）、`js/` 成人脚本、`yo21.txt`（依赖本机 127.0.0.1:9978 代理）、`live/*.txt`（仅本省运营商内网）、`zb.txt`（混公众号推广）。
+- 参考项（暂不接入）：`json/quarkShare.json`（夸克 5 组 21 分享）、`json/ucShare.json`（UC 4 组 4 分享）——其插件配置中心的 `{name,folders:[{shareId,folder}]}` 格式，App 暂不消费，可作 Phase 2 UC / 网盘资源目录参考。
