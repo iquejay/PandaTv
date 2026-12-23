@@ -1,6 +1,6 @@
 # PandaTV 夸克网盘接入 · 最终设计（基于 master / 插件化 / 无 bypass）
 
-- 日期：2026-12-23；修订：2026-12-24（转存目录正名 `PandaTV转存` + 详情页公开分享转存失败自动顺延）
+- 日期：2026-12-23；修订：2026-12-24（转存目录正名 `PandaTV转存` + 详情页公开分享转存失败自动顺延 + 「我的夸克」多级可展开目录树）
 - 基线：`master` = `e1bd5cf`（`v1.2.14`，`upstream/master`），**干净上游**，不含 bypass、不含夸克桥接、不含自建网盘 UI、不含 `asset://` 内置 JAR、`TvBoxSite` 无 `manualOnly`
 - 状态：设计定稿（未写代码）；取代此前所有试错方案
 - 取代关系：
@@ -74,6 +74,7 @@
 | 二次匹配回退 | `detail` 名匹配失败且 `vod === savedVod` 时用 `search` 项再判一次 | `35e0923` 真机 bug：目录名带前缀导致候选被静默丢弃 |
 | 超时 | 夸克源 search/detail/play 统一 30s；其它源维持 9s / 15s | `play` 曾写死 15s，与 search/detail 不一致 |
 | 失败语义 | 失效转存记录自动移除；读取异常不删记录；手动选夸克失败给可读 OSD | `QuarkOwnLookup.find` 约定 |
+| 我的夸克目录树 | 左栏多级可展开/折叠树（+ / − / ›），展开才 `listFiles` 懒加载；面包屑可点跳转；上/下遍历可见节点、左/右收放、OK 进入或播放 | 2026-12-24 新增，见 §4.7；旧分支仅支持整页逐级钻取、面包屑只读 |
 
 ---
 
@@ -160,7 +161,7 @@ site.key == "quark" 时：
 - `manualOnly` 保证不搜夸克、不转存、不参与自动选源。用户在线路面板手动选「夸克网盘」后按作品记住。
 
 **C. 我的夸克 / 网盘搜片**（新功能，S2 落地，与播放器解耦）
-- 这两个页面只做**文件浏览与转存管理**，不构造 `Playback`。
+- 「我的夸克」左栏采用多级可展开目录树 + 右栏内容区，懒加载与按键语义见 **§4.7**；这两个页面只做**文件浏览与转存管理**，不构造 `Playback`。
 - 点视频：先按文件名/目录名匹配豆瓣条目 → 命中则 `nav.openPlayer(item.id, ...)` + 首选 `tvbox:quark`（走 `QuarkOwnLookup`）；
 - 匹配不到 → 注册**本地条目** `MediaItem(id = "ql:<fid-hash>", title = 文件名, type = MOVIE/TV...)` 到 `MetadataStore`（带 `quarkFid` 映射），再 `nav.openPlayer(item.id)`：
   - 线路面板的夸克手动项直接用该 fid 取链（无需猜测标题）；
@@ -216,6 +217,30 @@ site.key == "quark" 时：
 - **手动入口**：「搜更多资源」用相同关键词重新搜 `page=1` 覆盖卡片列表并重置跳过状态；用户也可手动点任意未跳过卡片，从该条开始顺延。
 - **与铁律一致**：顺延只发生在**转存前的公开分享选择阶段**；所有播放仍从 `nav.openPlayer(item.id, episode)` 进入统一 `PlayerScreen`，fid 只作插件与线路面板参数，零 bypass、不造假 `db-` 条目。
 
+### 4.7 「我的夸克」多级可展开目录树（2026-12-24 新增）
+
+**布局**：1920×1080 下左栏目录树 380px + 右栏内容区 1380px；树展示 4 级缩进示例（`我的网盘 › PandaTV转存 › 电影 › 满江红.2023`），实际层级不限。
+
+**节点模型与展开规则**
+- 节点 `QuarkDirNode(fid, name, level, expanded, selected, loading, hasVideo, videoCount)`；根节点 `("0", "我的夸克")`，另有「全部文件」「已转存记录」两个虚拟快捷入口（`›` 标记，无子目录）。
+- 默认展开到当前选中路径（如 `我的网盘 › PandaTV转存 › 电影`），其余折叠；`−` 表示已展开、`+` 表示可展开、`›` 表示快捷入口；选中项用琥珀色描边高亮，行尾显示视频数。
+- **懒加载**：仅在展开时 `listFiles(fid)`，结果进 `dirCache[fid]`；折叠不丢缓存，转存成功/删除后清对应父节点缓存并刷新。空目录与非视频文件由 `QuarkVideoFilter` 隐藏，判定目录是否含视频的探测深度上限 4 层（到上限保守保留，不限制继续展开）。
+
+**TV 焦点与按键语义**
+
+| 按键 | 行为 |
+|---|---|
+| 上 / 下 | 在**当前可见节点序列**（父 + 已展开的子节点）中移动焦点 |
+| 右 | 可展开且未展开 → 展开并聚焦首个子节点；已展开 → 进入首个子节点；快捷入口 → 等同 OK |
+| 左 | 已展开 → 折叠；否则焦点回到父节点 |
+| OK | 目录 → 选中并刷新右侧内容区；视频 → 走统一 `openPlayer` |
+| 返回键 | 先收起最深层展开节点 / 退回上一级目录，到根后再退出页面 |
+
+- 右侧顶部面包屑 `我的网盘 / PandaTV转存 / 电影` **每一段可点跳转**，同步树展开状态与焦点，替代旧分支「面包屑只读 + 返回键整页退一级」。
+- 右侧视频卡片沿用现有排序（目录在前、文件在后，各自按名称升序）与匹配规则（命中豆瓣 `db-`，未命中注册 `ql:<fid-hash>` 本地条目），全部收敛到 `nav.openPlayer`，零 bypass。
+
+**实现落点**：新增纯逻辑 `QuarkDirTree.kt`（`visibleNodes / toggle / pathTo / focusMove`，可 JVM 单测）；`MyQuarkScreen.kt` 只做树渲染、`listFiles` 懒加载与右侧内容区联动。
+
 ---
 
 ## 5. 安全与授权边界
@@ -235,7 +260,7 @@ site.key == "quark" 时：
 |---|---|---|
 | **S0 插件基线** | 从 master 建分支；搬入纯 Kotlin 夸克客户端 + `tv/quark-spider`；`asset://` 内置 JAR 加载；注册 `manualOnly` 源；凭证注入；`pluginCallTimeoutMs` | 插件进程起来；`detail(quark, own:...)` / `play(quark, ...)` 返回 m3u8；线路面板出现「夸克网盘」 |
 | **S1 转存与快路径** | `QuarkSaveLayout`（`ROOT_DIR = "PandaTV转存"` + 旧 Padas 只读兼容）/ `QuarkTransferStore` / `QuarkOwnLookup`；`searchCustomRouteCandidates` 快路径 + 二次匹配回退；统一 `saveToPandaTV` | 播放页手选夸克 ≤10s 起播；详情转存落 `PandaTV转存/电影` 且重进恢复「已转存」 |
-| **S2 UI 入口收敛** | 详情页两 tab（无站点探测）；公开分享排序 + `QuarkShareFallback` 自动顺延；「我的夸克 / 网盘搜片」以 `ql:` 本地条目入统一 `openPlayer`；`MetadataStore` 扩展 | 三个入口都能起播；第 1 条失效自动顺延至可用项、登录/网络错立即中止；历史/继续观看/弹幕/选集/下一集正常；全仓 `grep bypass` 为 0 |
+| **S2 UI 入口收敛** | 详情页两 tab（无站点探测）；公开分享排序 + `QuarkShareFallback` 自动顺延；「我的夸克」多级可展开目录树（`QuarkDirTree`）；「我的夸克 / 网盘搜片」以 `ql:` 本地条目入统一 `openPlayer`；`MetadataStore` 扩展 | 三个入口都能起播；第 1 条失效自动顺延至可用项、登录/网络错立即中止；目录树≥4 级展开/折叠、面包屑可点跳转；历史/继续观看/弹幕/选集/下一集正常；全仓 `grep bypass` 为 0 |
 | **S3 通用能力** | `episodePlan` 分组、同目录版本切换、清晰度展示、OSD 与失败态打磨 | 真机矩阵全过（§8）；`assembleDebug` + `testDebugUnitTest` 通过 |
 
 ---
@@ -246,10 +271,10 @@ site.key == "quark" 时：
 `tv/quark-spider/…/QuarkClient.kt`、`QuarkOwnLookup.kt`、`QuarkSaveLayout.kt`（`ROOT_DIR` 改 `PandaTV转存`）、`QuarkTransferStore.kt`、`QuarkEpisodeParser.kt`、`QuarkPlayPrepare.kt`、`QuarkPlaybackMapper.kt`、`QuarkSavedLocator.kt`、`QuarkVideoFilter.kt`、`PanSouSearch.kt`、对应单测、`resources/community/` 体检工具与清单。
 
 **新增**
-`QuarkShareFallback.kt` + 单测（公开分享失败分类与顺延决策，见 §4.6）。
+`QuarkShareFallback.kt` + 单测（公开分享失败分类与顺延决策，见 §4.6）；`QuarkDirTree.kt` + 单测（多级目录树节点状态、可见序列、展开/折叠与焦点移动，见 §4.7）。
 
 **在 master 上小改**
-`SpiderJarTrust.kt`（asset 批准）、`TvBoxSpiderRuntime.kt`（超时按源）、`TvBoxModels.kt`（`manualOnly`）、`TvBoxManager.kt`（内置源注册）、`PlaybackService.kt`（manualOnly 放行 + 快路径 + 二次匹配回退）、`DetailScreen.kt`（两 tab + 夸克资源区 + 自动顺延状态渲染）、`MetadataStore.kt`（本地条目）、`MERGE-UPSTREAM.md`（改动点清单）。
+`SpiderJarTrust.kt`（asset 批准）、`TvBoxSpiderRuntime.kt`（超时按源）、`TvBoxModels.kt`（`manualOnly`）、`TvBoxManager.kt`（内置源注册）、`PlaybackService.kt`（manualOnly 放行 + 快路径 + 二次匹配回退）、`DetailScreen.kt`（两 tab + 夸克资源区 + 自动顺延状态渲染）、`MyQuarkScreen.kt`（左栏多级树 + 面包屑可点跳转）、`MetadataStore.kt`（本地条目）、`MERGE-UPSTREAM.md`（改动点清单）。
 
 **彻底丢弃（不要移植）**
 `PlayerScreen` 全部 bypass 分支与 `bypass*` 字段、`surrogateItem` / `db-` 替身生成、`DanmuView.load(meta)` 补丁、`Screen.kt` / `MainActivity.kt` 的 11 参 `openPlayer` 重载、`DetailSourceHub` 中的 `probeSites / SiteLine / episodesOf`、`QuarkBypassVersions` 的 bypass 专属用法、`DESIGN-A-bypass.md`。
@@ -272,6 +297,7 @@ site.key == "quark" 时：
 | 10 | 第三方插件不授权 | 夸克直读不受影响；第三方线路报「请在线路页确认 TVBox 插件」属预期 |
 | 11 | 详情页公开分享第 1 条转存失败 | 卡片显示「已跳过」，自动尝试第 2 条；成功即停并落 `PandaTV转存/分类`、`nav.openPlayer` 起播；未登录/断网则立即中止不连点 |
 | 12 | 目录名正名与旧目录兼容 | 新转存落「PandaTV转存/分类」；网盘已有「Padas转存」时旧记录仍能恢复直读，不新建 Padas 目录 |
+| 13 | 我的夸克多级目录树 | 左栏 ≥4 级展开/折叠（+ / −），仅展开时列目录；左/右键收放、上/下遍历可见节点、OK 进入或播放；面包屑任一段可点跳转且树焦点同步 |
 
 ---
 
