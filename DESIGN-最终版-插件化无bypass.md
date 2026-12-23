@@ -1,6 +1,6 @@
 # PandaTV 夸克网盘接入 · 最终设计（基于 master / 插件化 / 无 bypass）
 
-- 日期：2026-12-23；修订：2026-12-24（转存目录正名 `PandaTV转存` + 详情页公开分享转存失败自动顺延 + 「我的夸克」多级可展开目录树）
+- 日期：2026-12-23；修订：2026-12-24（转存目录正名 `PandaTV转存` + 详情页公开分享转存失败自动顺延 + 「我的夸克」多级可展开目录树 + 已转存默认夸克）
 - 基线：`master` = `e1bd5cf`（`v1.2.14`，`upstream/master`），**干净上游**，不含 bypass、不含夸克桥接、不含自建网盘 UI、不含 `asset://` 内置 JAR、`TvBoxSite` 无 `manualOnly`
 - 状态：设计定稿（未写代码）；取代此前所有试错方案
 - 取代关系：
@@ -75,6 +75,7 @@
 | 超时 | 夸克源 search/detail/play 统一 30s；其它源维持 9s / 15s | `play` 曾写死 15s，与 search/detail 不一致 |
 | 失败语义 | 失效转存记录自动移除；读取异常不删记录；手动选夸克失败给可读 OSD | `QuarkOwnLookup.find` 约定 |
 | 我的夸克目录树 | 左栏多级可展开/折叠树（+ / − / ›），展开才 `listFiles` 懒加载；面包屑可点跳转；上/下遍历可见节点、左/右收放、OK 进入或播放 | 2026-12-24 新增，见 §4.7；旧分支仅支持整页逐级钻取、面包屑只读 |
+| 已转存默认夸克 | 有**有效**转存记录时，详情页与播放页默认选中「夸克网盘」并走快路径直读；本质是写入 master 的 `preferred[item.id]` 偏好记忆，`manualOnly` 不变、不进自动选源、不搜索不转存；用户手动切源成功后覆写偏好 | 2026-12-24 新增，见 §4.8；兼顾「打开即直读」与「不抢自动选源」 |
 
 ---
 
@@ -113,7 +114,7 @@
 - `PlaybackService.kt`：
   - `selectTvBoxSites` / `candidates` 自动模式排除 `manualOnly`；`from="tvbox:quark"` 时只放行它；
   - `sources()` 在登录夸克后追加固定手动项「夸克网盘」（`sourceKey="tvbox:quark"`），并支持该源下同目录版本文件子项；
-  - 沿用 master 的 `preferred[item.id]` 与首帧 `confirmPlayback` 记住 `lineKey`。
+  - 沿用 master 的 `preferred[item.id]` 与首帧 `confirmPlayback` 记住 `lineKey`；`preferredLineFor(item)` 在**无用户显式偏好**且存在有效转存记录时返回 `"tvbox:quark"`（见 §4.8），不改动 `candidates()` 的自动模式排除规则。
 
 ### 3.4 宿主侧三个纯逻辑组件（新增，均可 JVM 单测）
 
@@ -123,6 +124,7 @@
 | `QuarkTransferStore.kt` | `files/quark-transfers.json`：`itemId → (topFid, isDir, hitId)`，失效移除、异常不删 | 旧分支 `d023dee` |
 | `QuarkOwnLookup.kt` | `find(kit, store, itemId, title)`：记录 topFid 直定位 → 目录按 fid/名找视频 → 无记录按名扫 PandaTV 布局（兼容旧 Padas 目录名）；`scoreName` 标点容错 | 旧分支 `9dd40ea` |
 | `QuarkShareFallback.kt`（新增纯逻辑） | 公开分享列表的「失败分类 + 顺延决策」：输入 `(hits, startIndex, attempt)`，输出 `继续下一条 / 中止 / 成功` 与可读原因；不依赖 Android UI，可 JVM 单测 | 见 §4.6 |
+| `QuarkDefaultRoute.kt`（新增纯逻辑） | `shouldDefaultToQuark(item, hasExplicitPref, store, lookup, loggedIn)`：判定是否把「夸克网盘」设为该作品默认线路；仅依赖已有记录与快路径命中，可 JVM 单测 | 见 §4.8 |
 
 **单一保存入口**：详情页夸克 tab 与「网盘搜片」必须共用同一个 `saveToPandaTV(item, share)`，统一落「PandaTV转存/分类」，避免再次出现旧分支「分享搜索页存根目录」的割裂。已存在的旧「Padas转存」目录继续通过 `QuarkTransferStore` 的 topFid 与 `pickRootDir` 兼容读取，用户无需手动迁移。
 
@@ -153,12 +155,12 @@ site.key == "quark" 时：
 ### 4.2 三个入口如何全部收敛
 
 **A. 详情页**（master `DetailScreen.kt` 增一行，不引入旧分支的站点懒探测）
-- 线路行固定两项：`自动选源`（master 原行为）、`夸克网盘 · 云`。
-- 点夸克 tab：优先读 `QuarkTransferStore` 恢复「我的网盘 · 匹配 N 个视频 / 已转存 · 直读播放，不用再转存」；无记录则只读搜公开分享，展示「转存并播放」卡片（主按钮）。
+- 线路行固定两项：`自动选源`（master 原行为）、`夸克网盘 · 云`；**有有效已转存记录时默认选中后者**（见 §4.8），并可一键切回「自动选源」。
+- 默认进入夸克 tab 时：优先读 `QuarkTransferStore` 恢复「我的网盘 · 匹配 N 个视频 / 已转存 · 直读播放，不用再转存」；无记录则只读搜公开分享，展示「转存并播放」卡片（主按钮）。
 - 点已转存视频或转存成功 → `nav.openPlayer(item.id, episode)`，并预置本片首选源 `tvbox:quark`；之后线路面板、弹幕、选集、历史全走统一路径。
 
 **B. 搜索 / 自动选源**（master `SearchScreen`、`HomeScreen` 不变）
-- `manualOnly` 保证不搜夸克、不转存、不参与自动选源。用户在线路面板手动选「夸克网盘」后按作品记住。
+- `manualOnly` 保证不搜夸克、不转存、不参与自动选源。用户在线路面板手动选「夸克网盘」**或本片存在有效已转存记录**时，均写入同一个 `preferred[item.id]` 按作品记住；已转存的片子从任意入口打开都默认夸克直读（§4.8）。
 
 **C. 我的夸克 / 网盘搜片**（新功能，S2 落地，与播放器解耦）
 - 「我的夸克」左栏采用多级可展开目录树 + 右栏内容区，懒加载与按键语义见 **§4.7**；这两个页面只做**文件浏览与转存管理**，不构造 `Playback`。
@@ -241,6 +243,34 @@ site.key == "quark" 时：
 
 **实现落点**：新增纯逻辑 `QuarkDirTree.kt`（`visibleNodes / toggle / pathTo / focusMove`，可 JVM 单测）；`MyQuarkScreen.kt` 只做树渲染、`listFiles` 懒加载与右侧内容区联动。
 
+### 4.8 「已转存默认夸克」（2026-12-24 新增）
+
+**结论**：可以，且不需要放宽 `manualOnly`、不需要 bypass。语义是**「用户偏好记忆」而非「自动选源选了夸克」**——用户此前转存过本片，等价于已表态偏好夸克直读，于是沿用 master 的 `preferred[item.id]` 机制把本片默认线路设为 `tvbox:quark`。
+
+**触发条件（三条同时满足）**
+
+1. `QuarkTransferStore` 中存在该 `item.id` 的有效记录（`topFid` 非空）；
+2. `QuarkOwnLookup.find` 命中并能定位到至少一个可播视频（快路径可用，非失效目录）；
+3. 夸克已登录且凭证有效（`syncCloud` 成功）。
+
+**生效范围**
+
+| 位置 | 默认行为 | 用户可覆盖 |
+|---|---|---|
+| 详情页线路行 | 「夸克网盘 · 云」默认选中高亮，默认进入夸克 tab，状态文案「已转存 · 默认夸克直读播放」；主按钮为「直读播放」 | 一键切「自动选源」回 master 原行为 |
+| 播放页 / 任意入口起播 | `PlaybackService.preferredLineFor(item)` 返回 `"tvbox:quark"` → 快路径 `own:` vod → `detail` → `play`；线路面板首行显示「夸克网盘 ✓」 | 面板手动切其它源并成功起播后，master `confirmPlayback` 覆写 `preferred[item.id]`，此后以用户选择为准，不再抢回夸克 |
+| 我的夸克 `ql:` 本地条目 | 本来就首选 `tvbox:quark`，统一纳入同一判据 | 同上 |
+
+**关键约束（与铁律和既有决策一致）**
+
+- **`manualOnly` 不变**：`candidates()` 自动模式仍排除夸克；默认夸克走 `from="tvbox:quark"` 放行 + `QuarkOwnLookup` 快路径，**不发起 `searchOwn`、不搜公开分享、不进 `contest`、不 `saveShare`**。无转存记录的片子绝不会被默认规则偷偷转存。
+- **有效才默认**：记录失效、目录被删、未登录时，`shouldDefaultToQuark` 返回 false，静默回退自动选源；`QuarkTransferStore` 按既有约定移除失效记录，详情页 tab 显示「已转存记录失效，可重新转存」。
+- **用户选择优先**：`preferred[item.id]` 一旦被用户手动切源成功覆写，默认判据不再介入；「自动选源」也是显式选择，切回后同样不再自动弹回夸克。
+- **轻量告知**：首次因已转存而默认夸克时，详情页状态文案与播放页短暂 OSD 显示「已转存 · 默认夸克直读」，避免用户困惑为何不是自动选源；不弹模态框、不阻塞首帧。
+- **零 bypass**：默认夸克只改变首选线路的值，播放仍严格走 `nav.openPlayer(item.id, episode)` → master `PlayerScreen` → `PlaybackService` → 内置插件；弹幕、选集、历史、续播全部复用同一套状态机。
+
+**实现落点**：新增纯逻辑 `QuarkDefaultRoute.kt`（`shouldDefaultToQuark(item, hasExplicitPref, store, lookup, loggedIn)`，可 JVM 单测）；`PlaybackService.preferredLineFor` 与 `DetailScreen` 的默认 tab / 线路行选中态共用该判据，页面进入时判一次并缓存，避免重复 IO。
+
 ---
 
 ## 5. 安全与授权边界
@@ -260,7 +290,7 @@ site.key == "quark" 时：
 |---|---|---|
 | **S0 插件基线** | 从 master 建分支；搬入纯 Kotlin 夸克客户端 + `tv/quark-spider`；`asset://` 内置 JAR 加载；注册 `manualOnly` 源；凭证注入；`pluginCallTimeoutMs` | 插件进程起来；`detail(quark, own:...)` / `play(quark, ...)` 返回 m3u8；线路面板出现「夸克网盘」 |
 | **S1 转存与快路径** | `QuarkSaveLayout`（`ROOT_DIR = "PandaTV转存"` + 旧 Padas 只读兼容）/ `QuarkTransferStore` / `QuarkOwnLookup`；`searchCustomRouteCandidates` 快路径 + 二次匹配回退；统一 `saveToPandaTV` | 播放页手选夸克 ≤10s 起播；详情转存落 `PandaTV转存/电影` 且重进恢复「已转存」 |
-| **S2 UI 入口收敛** | 详情页两 tab（无站点探测）；公开分享排序 + `QuarkShareFallback` 自动顺延；「我的夸克」多级可展开目录树（`QuarkDirTree`）；「我的夸克 / 网盘搜片」以 `ql:` 本地条目入统一 `openPlayer`；`MetadataStore` 扩展 | 三个入口都能起播；第 1 条失效自动顺延至可用项、登录/网络错立即中止；目录树≥4 级展开/折叠、面包屑可点跳转；历史/继续观看/弹幕/选集/下一集正常；全仓 `grep bypass` 为 0 |
+| **S2 UI 入口收敛** | 详情页两 tab（无站点探测）；公开分享排序 + `QuarkShareFallback` 自动顺延；「我的夸克」多级可展开目录树（`QuarkDirTree`）；已转存默认夸克（`QuarkDefaultRoute` + `preferredLineFor`）；「我的夸克 / 网盘搜片」以 `ql:` 本地条目入统一 `openPlayer`；`MetadataStore` 扩展 | 三个入口都能起播；第 1 条失效自动顺延至可用项、登录/网络错立即中止；目录树≥4 级展开/折叠、面包屑可点跳转；有已转存时详情页与播放页默认夸克、手动切源后不抢回；历史/继续观看/弹幕/选集/下一集正常；全仓 `grep bypass` 为 0 |
 | **S3 通用能力** | `episodePlan` 分组、同目录版本切换、清晰度展示、OSD 与失败态打磨 | 真机矩阵全过（§8）；`assembleDebug` + `testDebugUnitTest` 通过 |
 
 ---
@@ -271,10 +301,10 @@ site.key == "quark" 时：
 `tv/quark-spider/…/QuarkClient.kt`、`QuarkOwnLookup.kt`、`QuarkSaveLayout.kt`（`ROOT_DIR` 改 `PandaTV转存`）、`QuarkTransferStore.kt`、`QuarkEpisodeParser.kt`、`QuarkPlayPrepare.kt`、`QuarkPlaybackMapper.kt`、`QuarkSavedLocator.kt`、`QuarkVideoFilter.kt`、`PanSouSearch.kt`、对应单测、`resources/community/` 体检工具与清单。
 
 **新增**
-`QuarkShareFallback.kt` + 单测（公开分享失败分类与顺延决策，见 §4.6）；`QuarkDirTree.kt` + 单测（多级目录树节点状态、可见序列、展开/折叠与焦点移动，见 §4.7）。
+`QuarkShareFallback.kt` + 单测（公开分享失败分类与顺延决策，见 §4.6）；`QuarkDirTree.kt` + 单测（多级目录树节点状态、可见序列、展开/折叠与焦点移动，见 §4.7）；`QuarkDefaultRoute.kt` + 单测（已转存默认夸克判定，见 §4.8）。
 
 **在 master 上小改**
-`SpiderJarTrust.kt`（asset 批准）、`TvBoxSpiderRuntime.kt`（超时按源）、`TvBoxModels.kt`（`manualOnly`）、`TvBoxManager.kt`（内置源注册）、`PlaybackService.kt`（manualOnly 放行 + 快路径 + 二次匹配回退）、`DetailScreen.kt`（两 tab + 夸克资源区 + 自动顺延状态渲染）、`MyQuarkScreen.kt`（左栏多级树 + 面包屑可点跳转）、`MetadataStore.kt`（本地条目）、`MERGE-UPSTREAM.md`（改动点清单）。
+`SpiderJarTrust.kt`（asset 批准）、`TvBoxSpiderRuntime.kt`（超时按源）、`TvBoxModels.kt`（`manualOnly`）、`TvBoxManager.kt`（内置源注册）、`PlaybackService.kt`（manualOnly 放行 + 快路径 + 二次匹配回退 + `preferredLineFor` 默认夸克）、`DetailScreen.kt`（两 tab + 夸克资源区 + 自动顺延状态渲染 + 已转存默认选中）、`MyQuarkScreen.kt`（左栏多级树 + 面包屑可点跳转）、`MetadataStore.kt`（本地条目）、`MERGE-UPSTREAM.md`（改动点清单）。
 
 **彻底丢弃（不要移植）**
 `PlayerScreen` 全部 bypass 分支与 `bypass*` 字段、`surrogateItem` / `db-` 替身生成、`DanmuView.load(meta)` 补丁、`Screen.kt` / `MainActivity.kt` 的 11 参 `openPlayer` 重载、`DetailSourceHub` 中的 `probeSites / SiteLine / episodesOf`、`QuarkBypassVersions` 的 bypass 专属用法、`DESIGN-A-bypass.md`。
@@ -298,6 +328,7 @@ site.key == "quark" 时：
 | 11 | 详情页公开分享第 1 条转存失败 | 卡片显示「已跳过」，自动尝试第 2 条；成功即停并落 `PandaTV转存/分类`、`nav.openPlayer` 起播；未登录/断网则立即中止不连点 |
 | 12 | 目录名正名与旧目录兼容 | 新转存落「PandaTV转存/分类」；网盘已有「Padas转存」时旧记录仍能恢复直读，不新建 Padas 目录 |
 | 13 | 我的夸克多级目录树 | 左栏 ≥4 级展开/折叠（+ / −），仅展开时列目录；左/右键收放、上/下遍历可见节点、OK 进入或播放；面包屑任一段可点跳转且树焦点同步 |
+| 14 | 已转存默认夸克与覆写 | 有有效转存记录的片子：详情页默认选中「夸克网盘 · 云」并显示「已转存 · 默认夸克直读播放」，从搜索/历史/继续观看进入也默认夸克起播且日志无 `searchOwn` / `saveShare`；手动切到其它源并播放成功后，重进保持用户所选源，不抢回夸克；删掉网盘文件或未登录时回退自动选源 |
 
 ---
 
