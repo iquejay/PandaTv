@@ -1,6 +1,6 @@
 # PandaTV 夸克网盘接入 · 最终设计（基于 master / 插件化 / 无 bypass）
 
-- 日期：2026-12-23
+- 日期：2026-12-23；修订：2026-12-24（转存目录正名 `PandaTV转存` + 详情页公开分享转存失败自动顺延）
 - 基线：`master` = `e1bd5cf`（`v1.2.14`，`upstream/master`），**干净上游**，不含 bypass、不含夸克桥接、不含自建网盘 UI、不含 `asset://` 内置 JAR、`TvBoxSite` 无 `manualOnly`
 - 状态：设计定稿（未写代码）；取代此前所有试错方案
 - 取代关系：
@@ -38,7 +38,7 @@
                         ▼
         PlaybackService（master 结构 + 少量钩子）
           ├─ candidates()  ─ 自动模式排除 manualOnly；手动 from="tvbox:quark" 时放行
-          ├─ 快路径 QuarkOwnLookup ── 命中 QuarkTransferStore / Padas 目录 → own: vod
+          ├─ 快路径 QuarkOwnLookup ── 命中 QuarkTransferStore / PandaTV 目录 → own: vod
           ├─ sources()     ── 登录夸克后给固定手动项；选中后列同目录版本
           └─ resolve()     ── customRoutes.play(site=quark, flag, id)
                         │
@@ -68,7 +68,8 @@
 | 选源策略 | `manualOnly=true`：不进自动搜索、不进 `contest`、不自动转存；手动选后按作品记住 | 2026-12-21 拍板；避免自动模式抢播/偷偷占网盘 |
 | 搜索/详情 | **只读**，绝不 `saveShare`；`searchOwn` 收紧，命中即止 | `QuarkClient.searchOwn` 实测调优 |
 | 播放时才转存 | `playerContent` 内 `ensureSaved → locate → resolvePlay`；直链现取、短缓存 1–2 分钟 | 直链小时级过期且带 Cookie 校验 |
-| 转存落点 | 「我的网盘 / Padas转存 / 分类」，分类按需创建；记录持久化 `files/quark-transfers.json` | 真实转存实测；分享方常把文件名改拆字，按 fid 认 |
+| 转存落点 | 「我的网盘 / PandaTV转存 / 分类」，分类按需创建；记录持久化 `files/quark-transfers.json`；旧拼写「Padas转存」仅作只读兼容识别，不再新建 | 真实转存实测；分享方常把文件名改拆字，按 fid 认；2026-12-24 正名，避免旧目录拼错扩散 |
+| 公开分享失败顺延 | 详情页公开分享卡片按「画质分 → 更新时间」排序；某条转存失败时**自动顺延试下一条**，仅单条资源级失败可顺延，登录/网络等全局失败立即中止；转存成功即停并交回统一 `openPlayer` | 旧分支第 1 条失效只能手动逐条点；顺延只发生在转存前选源阶段，不产生 bypass |
 | 快路径 | 宿主按转存记录/目录名直接构造 `own:` vod，代替慢速 `searchOwn` | 播放页选夸克原 9s 超时；现约 9s 含插件冷启动完成 |
 | 二次匹配回退 | `detail` 名匹配失败且 `vod === savedVod` 时用 `search` 项再判一次 | `35e0923` 真机 bug：目录名带前缀导致候选被静默丢弃 |
 | 超时 | 夸克源 search/detail/play 统一 30s；其它源维持 9s / 15s | `play` 曾写死 15s，与 search/detail 不一致 |
@@ -87,9 +88,9 @@
 | 方法 | 行为 |
 |---|---|
 | `init(context)` | 从 `SpiderContext` 读 `.quark` / `quark` 凭证（`syncCloud` 已注入）；初始化私有缓存目录 |
-| `searchContent(key, quick)` | 首页有「Padas转存」时 `searchOwn`（优先 Padas 子树 → 最多 6 个其它根目录 → 总上限 24 目录，命中即止）；否则搜公开分享并 `inspectShare`（只读 top 1–2，缓存 10 分钟） |
+| `searchContent(key, quick)` | 首页有「PandaTV转存」（含旧拼写「Padas转存」兼容）时 `searchOwn`（优先 PandaTV 子树 → 最多 6 个其它根目录 → 总上限 24 目录，命中即止）；否则搜公开分享并 `inspectShare`（只读 top 1–2，缓存 10 分钟） |
 | `detailContent(id)` | `own:<fid>\|<b64url(name)>\|<1/0>` → 只读列目录；`share:<shareId>\|...` → 只读列分享文件；输出 `vod_play_from` / `vod_play_url`，每集保留原文件名标签（供 `episodePlan` 分组） |
-| `playerContent(flag, id)` | 解析 fid → 查已转存缓存，未转存则 `saveShare` 到宿主指定的 `Padas转存/分类` → 定位文件 → `resolvePlay(fid)` → 返回 `{url, header:{Cookie,Referer,Origin,User-Agent}, format}` |
+| `playerContent(flag, id)` | 解析 fid → 查已转存缓存，未转存则 `saveShare` 到宿主指定的 `PandaTV转存/分类` → 定位文件 → `resolvePlay(fid)` → 返回 `{url, header:{Cookie,Referer,Origin,User-Agent}, format}` |
 
 **id 编码约定**：
 - 已转存/我网盘：`own:<fid>|<base64url(name)>|<isFolder:1/0>`（`Base64.URL_SAFE or NO_PADDING or NO_WRAP`）
@@ -117,11 +118,12 @@
 
 | 组件 | 职责 | 来源 |
 |---|---|---|
-| `QuarkSaveLayout.kt` | `categoryForTitle`（短剧 > 综艺/动漫/纪录片 > 电视剧 > 电影）、`resolveTargetForTitle`、按需建「Padas转存/分类」 | 旧分支 `a2b8bc1` / `9dc081b` |
+| `QuarkSaveLayout.kt` | `ROOT_DIR = "PandaTV转存"`；`categoryForTitle`（短剧 > 综艺/动漫/纪录片 > 电视剧 > 电影）、`resolveTargetForTitle`、按需建「PandaTV转存/分类」；`pickRootDir` 优先精确匹配 `PandaTV转存`，其次识别旧拼写「Padas转存」与其它含「转存」的目录（只读兼容，不新建） | 旧分支 `a2b8bc1` / `9dc081b` + 2026-12-24 正名 |
 | `QuarkTransferStore.kt` | `files/quark-transfers.json`：`itemId → (topFid, isDir, hitId)`，失效移除、异常不删 | 旧分支 `d023dee` |
-| `QuarkOwnLookup.kt` | `find(kit, store, itemId, title)`：记录 topFid 直定位 → 目录按 fid/名找视频 → 无记录按名扫 Padas 布局；`scoreName` 标点容错 | 旧分支 `9dd40ea` |
+| `QuarkOwnLookup.kt` | `find(kit, store, itemId, title)`：记录 topFid 直定位 → 目录按 fid/名找视频 → 无记录按名扫 PandaTV 布局（兼容旧 Padas 目录名）；`scoreName` 标点容错 | 旧分支 `9dd40ea` |
+| `QuarkShareFallback.kt`（新增纯逻辑） | 公开分享列表的「失败分类 + 顺延决策」：输入 `(hits, startIndex, attempt)`，输出 `继续下一条 / 中止 / 成功` 与可读原因；不依赖 Android UI，可 JVM 单测 | 见 §4.6 |
 
-**单一保存入口**：详情页夸克 tab 与「网盘搜片」必须共用同一个 `saveToPadas(item, share)`，避免再次出现旧分支「分享搜索页存根目录」的割裂。
+**单一保存入口**：详情页夸克 tab 与「网盘搜片」必须共用同一个 `saveToPandaTV(item, share)`，统一落「PandaTV转存/分类」，避免再次出现旧分支「分享搜索页存根目录」的割裂。已存在的旧「Padas转存」目录继续通过 `QuarkTransferStore` 的 topFid 与 `pickRootDir` 兼容读取，用户无需手动迁移。
 
 ### 3.5 快路径衔接（改 `PlaybackService.searchCustomRouteCandidates`）
 
@@ -180,6 +182,40 @@ site.key == "quark" 时：
 
 统一按 `item.id + episode` 记录，`ql:` 与 `db-` 条目均由 `MetadataStore` 解析；进度、集数、下一集、连播全部复用 master 实现。
 
+### 4.6 详情页「我的网盘」排序与公开分享失败自动顺延（2026-12-24 新增）
+
+**列表排序（沿用旧分支已验证规则，仅作明确约定）**
+
+| 区域 | 排序规则 |
+|---|---|
+| 我的网盘（已转存/直读） | 优先 `QuarkTransferStore.topFid` 恢复，其次按剧名匹配目录；能识别集号按 `(原集号, 版本时序, 文件名)` 排序，同集同版本留体积最大并重排 1..N；识别不出按文件名升序。版本时序：彩蛋/超前 < 上 < 中 < 下 < 完整版 < 加更 < 还有加更 |
+| 公开分享卡片 | `WpzSouSearch` 只取 `page=1`；过滤 `linkStatus` 可用项 → 按画质分降序 → 同分按 `updatedAt` 降序 → 按标题去重 → 再过滤标题/状态含失效、违规、删除、dead、invalid → 最多 6 条。画质分：4K +100、1080P +30、60FPS +20、HDR/10BIT +15、臻彩 +10、中字 +5、纯享/预告/花絮 -20。界面按此顺序渲染，首条即画质最高且最新 |
+
+**自动顺延状态机**
+
+```
+用户点第 k 条「▶ 转存并播放」
+        │
+        ▼
+  for i in k..min(k+MAX_ATTEMPTS, hits.size)-1:      // hits ≤ 6，每条仅试一次
+    status = "正在转存第 i+1/N 条：<标题> → PandaTV转存/<分类>"
+    outcome = saveToPandaTV(item, hits[i])           // resolveLink → saveShare → 定位视频 → resolvePlay
+    ├─ 成功 → 写 QuarkTransferStore → 恢复「我的网盘」区 → nav.openPlayer(item.id, episode) → 结束
+    └─ 失败 → QuarkShareFallback.classify(outcome.msg)
+         ├─ 单条资源级（转链失败 / 分享失效 / 演示链接 / saveShare ok=false /
+         │   转存后无首个可播视频 / 取链失败）→ 标记该条「已跳过 · 原因」，i++ 继续
+         └─ 全局级（未登录 / 凭证过期 / 网络异常 / 超时）→ 立即中止，提示扫码或检查网络
+  全部失败 → "N 条分享均不可用，可点「搜更多资源」重试" + 最后一条可读原因
+```
+
+**关键约束**
+- **成功即停**：一旦 `saveShare` 成功，不再顺延下一条；即使随后起播失败，也只提示「已转存成功；起播失败，可在上方『我的网盘』选集播放」，避免重复占用用户网盘空间。
+- **不越过全局失败**：登录/网络错误顺延只会把 6 条依次点一遍且无意义，必须立即中止并给明确引导（「请先到云盘页扫码登录夸克网盘」）。
+- **UI 状态**：当前项「转存中…」、后续项「等待中」、已跳过项「已跳过 · <简短原因>」且不可点、已转存项「▶ 播放第 1 集」；状态文案用 `quarkStatus` 统一呈现「第 i+1/N 条失败，自动尝试下一条…」。
+- **可取消**：`destroyed` 或离开夸克 tab 时取消协程，不继续后台转存；`quarkSavingId` 保持互斥，顺延链路内不重复起并发任务。
+- **手动入口**：「搜更多资源」用相同关键词重新搜 `page=1` 覆盖卡片列表并重置跳过状态；用户也可手动点任意未跳过卡片，从该条开始顺延。
+- **与铁律一致**：顺延只发生在**转存前的公开分享选择阶段**；所有播放仍从 `nav.openPlayer(item.id, episode)` 进入统一 `PlayerScreen`，fid 只作插件与线路面板参数，零 bypass、不造假 `db-` 条目。
+
 ---
 
 ## 5. 安全与授权边界
@@ -198,8 +234,8 @@ site.key == "quark" 时：
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | **S0 插件基线** | 从 master 建分支；搬入纯 Kotlin 夸克客户端 + `tv/quark-spider`；`asset://` 内置 JAR 加载；注册 `manualOnly` 源；凭证注入；`pluginCallTimeoutMs` | 插件进程起来；`detail(quark, own:...)` / `play(quark, ...)` 返回 m3u8；线路面板出现「夸克网盘」 |
-| **S1 转存与快路径** | `QuarkSaveLayout` / `QuarkTransferStore` / `QuarkOwnLookup`；`searchCustomRouteCandidates` 快路径 + 二次匹配回退；统一 `saveToPadas` | 播放页手选夸克 ≤10s 起播；详情转存落 `Padas转存/电影` 且重进恢复「已转存」 |
-| **S2 UI 入口收敛** | 详情页两 tab（无站点探测）；「我的夸克 / 网盘搜片」以 `ql:` 本地条目入统一 `openPlayer`；`MetadataStore` 扩展 | 三个入口都能起播；历史/继续观看/弹幕/选集/下一集正常；全仓 `grep bypass` 为 0 |
+| **S1 转存与快路径** | `QuarkSaveLayout`（`ROOT_DIR = "PandaTV转存"` + 旧 Padas 只读兼容）/ `QuarkTransferStore` / `QuarkOwnLookup`；`searchCustomRouteCandidates` 快路径 + 二次匹配回退；统一 `saveToPandaTV` | 播放页手选夸克 ≤10s 起播；详情转存落 `PandaTV转存/电影` 且重进恢复「已转存」 |
+| **S2 UI 入口收敛** | 详情页两 tab（无站点探测）；公开分享排序 + `QuarkShareFallback` 自动顺延；「我的夸克 / 网盘搜片」以 `ql:` 本地条目入统一 `openPlayer`；`MetadataStore` 扩展 | 三个入口都能起播；第 1 条失效自动顺延至可用项、登录/网络错立即中止；历史/继续观看/弹幕/选集/下一集正常；全仓 `grep bypass` 为 0 |
 | **S3 通用能力** | `episodePlan` 分组、同目录版本切换、清晰度展示、OSD 与失败态打磨 | 真机矩阵全过（§8）；`assembleDebug` + `testDebugUnitTest` 通过 |
 
 ---
@@ -207,10 +243,13 @@ site.key == "quark" 时：
 ## 7. 文件清单与旧分支移植对照
 
 **从 `feature/quark-as-source` 直接搬（纯逻辑，基本不改）**
-`tv/quark-spider/…/QuarkClient.kt`、`QuarkOwnLookup.kt`、`QuarkSaveLayout.kt`、`QuarkTransferStore.kt`、`QuarkEpisodeParser.kt`、`QuarkPlayPrepare.kt`、`QuarkPlaybackMapper.kt`、`QuarkSavedLocator.kt`、`QuarkVideoFilter.kt`、`PanSouSearch.kt`、对应单测、`resources/community/` 体检工具与清单。
+`tv/quark-spider/…/QuarkClient.kt`、`QuarkOwnLookup.kt`、`QuarkSaveLayout.kt`（`ROOT_DIR` 改 `PandaTV转存`）、`QuarkTransferStore.kt`、`QuarkEpisodeParser.kt`、`QuarkPlayPrepare.kt`、`QuarkPlaybackMapper.kt`、`QuarkSavedLocator.kt`、`QuarkVideoFilter.kt`、`PanSouSearch.kt`、对应单测、`resources/community/` 体检工具与清单。
+
+**新增**
+`QuarkShareFallback.kt` + 单测（公开分享失败分类与顺延决策，见 §4.6）。
 
 **在 master 上小改**
-`SpiderJarTrust.kt`（asset 批准）、`TvBoxSpiderRuntime.kt`（超时按源）、`TvBoxModels.kt`（`manualOnly`）、`TvBoxManager.kt`（内置源注册）、`PlaybackService.kt`（manualOnly 放行 + 快路径 + 二次匹配回退）、`DetailScreen.kt`（两 tab + 夸克资源区）、`MetadataStore.kt`（本地条目）、`MERGE-UPSTREAM.md`（改动点清单）。
+`SpiderJarTrust.kt`（asset 批准）、`TvBoxSpiderRuntime.kt`（超时按源）、`TvBoxModels.kt`（`manualOnly`）、`TvBoxManager.kt`（内置源注册）、`PlaybackService.kt`（manualOnly 放行 + 快路径 + 二次匹配回退）、`DetailScreen.kt`（两 tab + 夸克资源区 + 自动顺延状态渲染）、`MetadataStore.kt`（本地条目）、`MERGE-UPSTREAM.md`（改动点清单）。
 
 **彻底丢弃（不要移植）**
 `PlayerScreen` 全部 bypass 分支与 `bypass*` 字段、`surrogateItem` / `db-` 替身生成、`DanmuView.load(meta)` 补丁、`Screen.kt` / `MainActivity.kt` 的 11 参 `openPlayer` 重载、`DetailSourceHub` 中的 `probeSites / SiteLine / episodesOf`、`QuarkBypassVersions` 的 bypass 专属用法、`DESIGN-A-bypass.md`。
@@ -231,6 +270,8 @@ site.key == "quark" 时：
 | 8 | 我的夸克 / 网盘搜片点播 | 匹配到豆瓣走 `db-` 条目，未匹配走 `ql:` 条目；均无 bypass、无崩 |
 | 9 | 未登录夸克 | 不卡自动选源；面板不显示/置灰夸克；手动选给扫码提示 |
 | 10 | 第三方插件不授权 | 夸克直读不受影响；第三方线路报「请在线路页确认 TVBox 插件」属预期 |
+| 11 | 详情页公开分享第 1 条转存失败 | 卡片显示「已跳过」，自动尝试第 2 条；成功即停并落 `PandaTV转存/分类`、`nav.openPlayer` 起播；未登录/断网则立即中止不连点 |
+| 12 | 目录名正名与旧目录兼容 | 新转存落「PandaTV转存/分类」；网盘已有「Padas转存」时旧记录仍能恢复直读，不新建 Padas 目录 |
 
 ---
 
