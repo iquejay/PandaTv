@@ -1,6 +1,6 @@
 # PandaTV 夸克网盘接入 · 最终设计（基于 master / 插件化 / 无 bypass）
 
-- 日期：2026-12-23；修订：2026-12-24（转存目录正名 `PandaTV转存` + 详情页公开分享转存失败自动顺延 + 「我的夸克」多级可展开目录树 + 已转存默认夸克 + 网盘搜片并入搜索页模式切换 + 网盘分享卡片「转存并播放 / 预览内容」双入口 + 转存后规范化命名与和谐风险边界）
+- 日期：2026-12-23；修订：2026-12-24（转存目录正名 `PandaTV转存` + 详情页公开分享转存失败自动顺延 + 「我的夸克」多级可展开目录树 + 已转存默认夸克 + 网盘搜片并入搜索页模式切换 + 网盘分享卡片「转存并播放 / 预览内容」双入口 + 转存后规范化命名与和谐风险边界 + 首页入口收口：撤「网盘搜片」按钮，「我的夸克」升顶栏一级入口）
 - 基线：`master` = `e1bd5cf`（`v1.2.14`，`upstream/master`），**干净上游**，不含 bypass、不含夸克桥接、不含自建网盘 UI、不含 `asset://` 内置 JAR、`TvBoxSite` 无 `manualOnly`
 - 状态：设计定稿（未写代码）；取代此前所有试错方案
 - 取代关系：
@@ -21,7 +21,7 @@
 ## 1. 目标架构
 
 ```
-  详情页                        搜索 / 自动选源                 我的夸克 · 网盘搜片
+  详情页                        搜索 / 自动选源                 我的夸克 · 搜索（含网盘分享）
   ├─ 自动选源 ──────────┐      （不搜夸克，manualOnly）        ├─ 文件名匹配豆瓣条目 → 命中则同左
   └─ 夸克网盘 ─────┤                                      └─ 未命中 → 本地条目 ql:<fid-hash>
       转存/恢复后 ──────┼──────────────┬───────────────────────────────┘
@@ -76,7 +76,7 @@
 | 失败语义 | 失效转存记录自动移除；读取异常不删记录；手动选夸克失败给可读 OSD | `QuarkOwnLookup.find` 约定 |
 | 我的夸克目录树 | 左栏多级可展开/折叠树（+ / − / ›），展开才 `listFiles` 懒加载；面包屑可点跳转；上/下遍历可见节点、左/右收放、OK 进入或播放 | 2026-12-24 新增，见 §4.7；旧分支仅支持整页逐级钻取、面包屑只读 |
 | 已转存默认夸克 | 有**有效**转存记录时，详情页与播放页默认选中「夸克网盘」并走快路径直读；本质是写入 master 的 `preferred[item.id]` 偏好记忆，`manualOnly` 不变、不进自动选源、不搜索不转存；用户手动切源成功后覆写偏好 | 2026-12-24 新增，见 §4.8；兼顾「打开即直读」与「不抢自动选源」 |
-| 搜索页模式切换 | 「网盘搜片」并入 `SearchScreen`：搜索框下加「影视 / 网盘分享」切换，共用关键词与 D-pad 键盘但**结果不混排**；首页「网盘搜片」按钮直达 `mode=SHARE`；「我的夸克 ›」在该模式内 | 2026-12-24 拍板，见 §4.9；两类数据源与主动作不同，混排会污染 master 搜索与 `manualOnly` 边界 |
+| 搜索页模式切换与首页入口收口 | 「网盘搜片」并入 `SearchScreen`：搜索框下加「影视 / 网盘分享」切换，共用关键词与 D-pad 键盘但**结果不混排**；首页顶栏撤销「网盘搜片」按钮，由「搜索」按钮进 `SearchScreen` 后页内切「网盘分享」；「我的夸克」升为首页顶栏一级入口（替换原「网盘搜片」位置），直达 `MyQuarkScreen` | 2026-12-24 拍板，见 §4.9；两类数据源与主动作不同，混排会污染 master 搜索与 `manualOnly` 边界；首页不再保留「网盘搜片」独立按钮，搜索页也不再嵌套「我的夸克 ›」下钻 |
 | 转存后规范化命名 | 转存成功后 best-effort 用 `POST /1/clouddrive/file/rename` 把顶层目录/单视频改成标准片名（豆瓣优先，否则清洗分享标题），只改 fid 对应的显示名，记 `originalName` 可回滚；失败不影响播放；「我的夸克」另有单条手动重命名 | 2026-12-24 新增，见 §4.10；分享方拆字/谐音导致名字乱；**改名只管可读性，不承诺防和谐**（平台按内容哈希与源头分享链清理） |
 
 ---
@@ -162,12 +162,12 @@ site.key == "quark" 时：
 - 默认进入夸克 tab 时：优先读 `QuarkTransferStore` 恢复「我的网盘 · 匹配 N 个视频 / 已转存 · 直读播放，不用再转存」；无记录则只读搜公开分享，展示「转存并播放」卡片（主按钮）。
 - 点已转存视频或转存成功 → `nav.openPlayer(item.id, episode)`，并预置本片首选源 `tvbox:quark`；之后线路面板、弹幕、选集、历史全走统一路径。
 
-**B. 搜索 / 自动选源**（`SearchScreen` 增「影视 / 网盘分享」模式切换，见 §4.9；`HomeScreen` 仅保留「网盘搜片」深链）
+**B. 搜索 / 自动选源**（`SearchScreen` 增「影视 / 网盘分享」模式切换，见 §4.9；首页顶栏仅保留「搜索」按钮，不设「网盘搜片」独立按钮）
 - `manualOnly` 保证不搜夸克、不转存、不参与自动选源。用户在线路面板手动选「夸克网盘」**或本片存在有效已转存记录**时，均写入同一个 `preferred[item.id]` 按作品记住；已转存的片子从任意入口打开都默认夸克直读（§4.8）。
 - 「影视」模式完全保持 master 原行为（本地标题索引 → `MediaItem` 海报网格），与网盘分享结果**不混排**。
 
-**C. 我的夸克 / 网盘搜片**（新功能，S2 落地，与播放器解耦）
-- **入口路径（2026-12-24 定稿）**：首页一级入口「网盘搜片」（`MainActivity` 顶部主按钮；云盘页亦有）→ 直达 `SearchScreen(mode = SHARE)`，即搜索页的「网盘分享」模式（§4.9）；该模式状态条右侧的「我的夸克 ›」→ `MyQuarkScreen`。「我的夸克」不是首页一级入口，而是网盘分享模式的下钻页；详情页「夸克网盘」tab 只负责本片已转存直读 / 公开分享转存，不直接跳「我的夸克」。
+**C. 我的夸克 / 网盘分享**（新功能，S2 落地，与播放器解耦）
+- **入口路径（2026-12-24 定稿）**：首页顶栏右侧为 `搜索 / 我的夸克 / 设置` 三颗按钮（替换原 `网盘搜片 / 搜索 / 设置`）：「搜索」→ `SearchScreen`，页内切「网盘分享」模式（§4.9，不再有独立 `ShareSearchScreen` 路由，也不再有首页「网盘搜片」按钮）；「我的夸克」→ `MyQuarkScreen`，作为首页一级入口直达多级目录树（S4）。搜索页「网盘分享」模式不再嵌套「我的夸克 ›」下钻，右上角只保留「● 夸克已登录 / ○ 夸克未登录 · 点此扫码」登录态徽章（未登录点去云盘页扫码）；详情页「夸克网盘」tab 只负责本片已转存直读 / 公开分享转存，不直接跳「我的夸克」。
 - 「我的夸克」左栏采用多级可展开目录树 + 右栏内容区，懒加载与按键语义见 **§4.7**；这两个页面只做**文件浏览与转存管理**，不构造 `Playback`。
 - 点视频：先按文件名/目录名匹配豆瓣条目 → 命中则 `nav.openPlayer(item.id, ...)` + 首选 `tvbox:quark`（走 `QuarkOwnLookup`）；
 - 匹配不到 → 注册**本地条目** `MediaItem(id = "ql:<fid-hash>", title = 文件名, type = MOVIE/TV...)` 到 `MetadataStore`（带 `quarkFid` 映射），再 `nav.openPlayer(item.id)`：
@@ -286,16 +286,16 @@ site.key == "quark" 时：
 | `网盘分享`（S2 新增） | `ShareSearchSource.search(query)` → `MediaHit` | 全宽 **3 列纯信息卡片网格**（前 30 条，按标题画质分降序 → 更新时间降序），不设「本次结果」统计栏、**不放海报**（`MediaHit` 无海报字段，不做片名反查以免与 `MediaItem` 索引耦合）；每卡自上而下为全宽标题、体积/日期/视频数、细分隔线、两个动作按钮「转存并播放」（主）/「预览内容 ›」（次），**不设徽章行**（不展示「分享有效」，也不展示「4K/HD」徽章，口径见下文） | 双入口：卡片上直接「转存并播放」一步到位，或先「预览内容」只读看清单再确认转存到 `PandaTV转存/分类` |
 
 **入口与模式切换**
-- 首页「网盘搜片」主按钮 / 云盘页「网盘搜片」按钮 → `nav.openSearch(mode = SHARE)`，即打开搜索页并选中「网盘分享」；**不再保留独立 `ShareSearchScreen` 路由**。
+- 首页顶栏按钮由 `网盘搜片 / 搜索 / 设置` 收口为 `搜索 / 我的夸克 / 设置`：**撤销首页「网盘搜片」按钮**（云盘页同名按钮一并撤掉），点「搜索」进 `SearchScreen`，在搜索框下切「网盘分享」；**不再保留独立 `ShareSearchScreen` 路由**。「我的夸克」升为首页顶栏一级入口，直达 `MyQuarkScreen`（S4），与「搜索」分工：搜索负责找片（影视 + 网盘分享两模式），我的夸克负责浏览自己已转存的文件。
 - 搜索框下增模式切换行：`影视` / `网盘分享`；切换时保留当前关键词并立即以该词执行对应模式搜索，不丢输入、不丢搜索历史；路由 `saveRoute()` 记录 `mode`，返回重进保持该模式。
-- 登录状态徽章（「● 夸克已登录」/「○ 夸克未登录 · 点此扫码」）与「我的夸克 ›」按钮放在「网盘分享」模式的状态条右侧；未登录时点状态徽章去云盘页扫码。
+- 「网盘分享」模式右上角只保留登录状态徽章（「● 夸克已登录」/「○ 夸克未登录 · 点此扫码」，未登录点去云盘页扫码）；状态条右侧不再挂「我的夸克 ›」按钮，状态条只呈现当前结果信息。
 
 **网盘分享模式交互（卡片双入口：直接转存并播放 / 先预览再转存）**
 1. 输入片名 → 搜索（复用搜索页 D-pad 键盘与提交逻辑）→ 状态文案「正在搜索『…』…」；
 2. 结果按标题画质分降序、同分更新时间降序，取前 30 条，以**全宽 3 列纯信息卡片网格**展示（不显示「本次结果 N 个」统计栏、不放海报、**不设徽章/有效性行**）；每卡自上而下为全宽标题 → 体积 · 日期 · 视频数 → 细分隔线 → 两个动作按钮「转存并播放」（主，琥珀高亮）/「预览内容 ›」（次），按钮按 270/270 等分铺满卡片内容宽、统一 42px 高与 15px 字号，采用「图标 + 短词」形式（下载托盘图标 +「转存播放」、眼睛图标 +「预览」），焦点卡整体琥珀描边 + 主按钮实心高亮、非焦点主按钮为深琥珀底亮琥珀字；标题 21px 两行、尽量占满内容宽；焦点自动落首卡的主按钮；上/下切卡片，左/右切两个动作，OK 执行当前动作，返回键回退；
    - **长标题规则**：公开分享标题常带 `【4K HDR 杜比视界 国粤双语 中英双字】【演员表】` 等长串，卡片标题 `maxLines = 2` + 末尾省略号（沿用现有 `ShareSearchScreen.kt` 的 `maxLines = 2`），卡片固定高度、为两行标题预留空间，不因标题长短导致网格抖动；要看完整标题走「预览内容 ›」进入 S8（信息栏可折行显示完整标题，文件行文件名 `maxLines = 1` + 省略号）；
-3. **入口 A · 转存并播放（卡片上直接一步到位）**：按 OK 触发 `saveToPandaTV(hit, item = null)`（与详情页公开分享**同一保存入口**，搜索页无豆瓣条目时 `item` 为 null）：`resolveLink → QuarkSaveLayout.resolveTargetForTitle → saveShare(PandaTV转存/分类) → 写 QuarkTransferStore → 清目录树父节点缓存`；单条资源级失败由 `QuarkShareFallback` 自动顺延下一条，登录/网络等全局失败立即中止；成功后注册/命中 `ql:` 本地条目、写入 `preferred[item.id] = "tvbox:quark"`，统一走 `nav.openPlayer(item.id, episode)` 起播；起播失败只提示「已转存成功，可在『我的夸克 ›』选集播放」，不再顺延转存下一条，避免重复占空间；
-4. **入口 B · 预览内容（只读先看，再决定）**：左/右切到「预览内容 ›」按 OK 进入只读预览（对应视觉稿 S8），调用 `inspectShare(shareId)` 列出分享内文件清单（文件名、画质、体积），**不调用 `saveShare`、不写 `QuarkTransferStore`、不占网盘空间**；上/下选文件，返回键回结果列表；预览阶段发现分享失效/违规即标记该卡「已跳过 · 原因」并按 `QuarkShareFallback` 顺延下一条，避免盲转存；预览页按「转存到 PandaTV转存/<分类>」才走同一 `saveToPandaTV` 转存，**不自动起播**，toast 引导「我的夸克 ›」。
+3. **入口 A · 转存并播放（卡片上直接一步到位）**：按 OK 触发 `saveToPandaTV(hit, item = null)`（与详情页公开分享**同一保存入口**，搜索页无豆瓣条目时 `item` 为 null）：`resolveLink → QuarkSaveLayout.resolveTargetForTitle → saveShare(PandaTV转存/分类) → 写 QuarkTransferStore → 清目录树父节点缓存`；单条资源级失败由 `QuarkShareFallback` 自动顺延下一条，登录/网络等全局失败立即中止；成功后注册/命中 `ql:` 本地条目、写入 `preferred[item.id] = "tvbox:quark"`，统一走 `nav.openPlayer(item.id, episode)` 起播；起播失败只提示「已转存成功，可在『我的夸克』选集播放」，不再顺延转存下一条，避免重复占空间；
+4. **入口 B · 预览内容（只读先看，再决定）**：左/右切到「预览内容 ›」按 OK 进入只读预览（对应视觉稿 S8），调用 `inspectShare(shareId)` 列出分享内文件清单（文件名、画质、体积），**不调用 `saveShare`、不写 `QuarkTransferStore`、不占网盘空间**；上/下选文件，返回键回结果列表；预览阶段发现分享失效/违规即标记该卡「已跳过 · 原因」并按 `QuarkShareFallback` 顺延下一条，避免盲转存；预览页按「转存到 PandaTV转存/<分类>」才走同一 `saveToPandaTV` 转存，**不自动起播**，toast 引导「我的夸克」。
 
 **卡片不设「有效」与「4K」徽章的口径（2026-12-24 修订）**
 - **不展示「● 分享有效」**：无效分享在列表阶段已剔除——`WpzSouSearch.search()` 仅保留 `linkStatus == "available"` 或空值项，`DetailSourceHub.availableShareHits()` 再按标题/状态关键词过滤「失效 / 违规 / 删除 / dead / invalid」；能进卡片的都是可用分享，逐卡再标「有效」纯属冗余且占一整行。少数在转链时才失效的分享由 `QuarkShareFallback` 单条资源级失败自动顺延兜底，无需在卡片上预告有效性。
@@ -305,9 +305,9 @@ site.key == "quark" 时：
 **边界**
 - 「影视」模式与自动选源完全不变；「网盘分享」结果不进 `MediaItem` 索引、不进 `contest`、不参与自动选源、`manualOnly` 不变；除用户按 OK 确认「转存并播放」或在预览页确认转存外绝不 `saveShare`。
 - 两个模式只共用输入与键盘，**结果视图、焦点顺序、状态文案各自独立**；模式切换不串数据、不串 `searchJob`。
-- 无 bypass、不造假 `db-` 条目；从「我的夸克 ›」点播仍按 §4.2 C 统一走 `nav.openPlayer`。
+- 无 bypass、不造假 `db-` 条目；从「我的夸克」点播仍按 §4.2 C 统一走 `nav.openPlayer`。
 
-**实现落点**：`SearchScreen.kt` 增 `mode` 参数、模式切换行、`mode=SHARE` 的 3 列卡片网格（含「转存并播放 / 预览内容」双动作焦点）与只读预览弹层（复用 `ShareSearchScreen.kt` 的搜索逻辑与插件 `inspectShare`，迁出独立页）；`Navigator.openShareSearch()` 改为 `openSearch(mode = SHARE)`；`MainActivity` / `CloudDriveScreen` 的「网盘搜片」按钮改调新入口；`saveToPandaTV` 与 `QuarkShareFallback` 由详情页与搜索页共用，预览阶段复用 `QuarkShareFallback.classify` 提前剔除失效分享；「转存并播放」成功后与详情页一样以 `preferred[item.id] = "tvbox:quark"` 调 `nav.openPlayer`，与 §4.8 偏好记忆保持一致。
+**实现落点**：`SearchScreen.kt` 增 `mode` 参数、模式切换行、`mode=SHARE` 的 3 列卡片网格（含「转存并播放 / 预览内容」双动作焦点）与只读预览弹层（复用 `ShareSearchScreen.kt` 的搜索逻辑与插件 `inspectShare`，迁出独立页）；`Navigator.openShareSearch()` 改为 `openSearch(mode = SHARE)`；`MainActivity` / `CloudDriveScreen` 撤销「网盘搜片」按钮，首页顶栏改为「搜索 / 我的夸克 / 设置」，「我的夸克」直达 `MyQuarkScreen`、「搜索」进 `SearchScreen` 后页内切「网盘分享」；`saveToPandaTV` 与 `QuarkShareFallback` 由详情页与搜索页共用，预览阶段复用 `QuarkShareFallback.classify` 提前剔除失效分享；「转存并播放」成功后与详情页一样以 `preferred[item.id] = "tvbox:quark"` 调 `nav.openPlayer`，与 §4.8 偏好记忆保持一致。
 
 ### 4.10 转存后规范化命名与「和谐」风险边界（2026-12-24 新增）
 
@@ -351,7 +351,7 @@ site.key == "quark" 时：
 |---|---|---|
 | **S0 插件基线** | 从 master 建分支；搬入纯 Kotlin 夸克客户端 + `tv/quark-spider`；`asset://` 内置 JAR 加载；注册 `manualOnly` 源；凭证注入；`pluginCallTimeoutMs` | 插件进程起来；`detail(quark, own:...)` / `play(quark, ...)` 返回 m3u8；线路面板出现「夸克网盘」 |
 | **S1 转存与快路径** | `QuarkSaveLayout`（`ROOT_DIR = "PandaTV转存"` + 旧 Padas 只读兼容）/ `QuarkTransferStore` / `QuarkOwnLookup`；`searchCustomRouteCandidates` 快路径 + 二次匹配回退；统一 `saveToPandaTV` | 播放页手选夸克 ≤10s 起播；详情转存落 `PandaTV转存/电影` 且重进恢复「已转存」 |
-| **S2 UI 入口收敛** | 详情页两 tab（无站点探测）；公开分享排序 + `QuarkShareFallback` 自动顺延；搜索页「影视 / 网盘分享」模式切换（首页「网盘搜片」直达 `mode=SHARE`）+ 3 列卡片网格（「转存并播放 / 预览内容」双入口）+ 只读预览弹层；「我的夸克」多级可展开目录树（`QuarkDirTree`）；已转存默认夸克（`QuarkDefaultRoute` + `preferredLineFor`）；「我的夸克」以 `ql:` 本地条目入统一 `openPlayer`、多级树单条重命名；转存后 best-effort 规范化顶层名称（`QuarkNameNormalizer` + `QuarkShareKit.renameFile`）；`MetadataStore` 扩展 | 各入口都能起播；第 1 条失效自动顺延至可用项、登录/网络错立即中止；两种搜索模式结果不混排、切换保词；网盘分享卡片可直接「转存并播放」并起播，也可切「预览内容」只读先看（无 `saveShare` / 无转存记录）再确认转存；目录树≥4 级展开/折叠、面包屑可点跳转；有已转存时详情页与播放页默认夸克、手动切源后不抢回；历史/继续观看/弹幕/选集/下一集正常；全仓 `grep bypass` 为 0 |
+| **S2 UI 入口收敛** | 详情页两 tab（无站点探测）；公开分享排序 + `QuarkShareFallback` 自动顺延；搜索页「影视 / 网盘分享」模式切换（首页「搜索」进入后页内切「网盘分享」，首页顶栏「我的夸克」直达目录树）+ 3 列卡片网格（「转存并播放 / 预览内容」双入口）+ 只读预览弹层；「我的夸克」多级可展开目录树（`QuarkDirTree`）；已转存默认夸克（`QuarkDefaultRoute` + `preferredLineFor`）；「我的夸克」以 `ql:` 本地条目入统一 `openPlayer`、多级树单条重命名；转存后 best-effort 规范化顶层名称（`QuarkNameNormalizer` + `QuarkShareKit.renameFile`）；`MetadataStore` 扩展 | 各入口都能起播；第 1 条失效自动顺延至可用项、登录/网络错立即中止；两种搜索模式结果不混排、切换保词；网盘分享卡片可直接「转存并播放」并起播，也可切「预览内容」只读先看（无 `saveShare` / 无转存记录）再确认转存；目录树≥4 级展开/折叠、面包屑可点跳转；有已转存时详情页与播放页默认夸克、手动切源后不抢回；历史/继续观看/弹幕/选集/下一集正常；全仓 `grep bypass` 为 0 |
 | **S3 通用能力** | `episodePlan` 分组、同目录版本切换、清晰度展示、OSD 与失败态打磨 | 真机矩阵全过（§8）；`assembleDebug` + `testDebugUnitTest` 通过 |
 
 ---
@@ -365,7 +365,7 @@ site.key == "quark" 时：
 `QuarkShareFallback.kt` + 单测（公开分享失败分类与顺延决策，见 §4.6）；`QuarkDirTree.kt` + 单测（多级目录树节点状态、可见序列、展开/折叠与焦点移动，见 §4.7）；`QuarkDefaultRoute.kt` + 单测（已转存默认夸克判定，见 §4.8）；`QuarkNameNormalizer.kt` + 单测（标准片名生成与非法字符/长度清洗，见 §4.10）。
 
 **在 master 上小改**
-`SpiderJarTrust.kt`（asset 批准）、`TvBoxSpiderRuntime.kt`（超时按源）、`TvBoxModels.kt`（`manualOnly`）、`TvBoxManager.kt`（内置源注册）、`PlaybackService.kt`（manualOnly 放行 + 快路径 + 二次匹配回退 + `preferredLineFor` 默认夸克）、`DetailScreen.kt`（两 tab + 夸克资源区 + 自动顺延状态渲染 + 已转存默认选中）、`SearchScreen.kt`（`影视 / 网盘分享` 模式切换 + 网盘分享结果视图 + `saveToPandaTV` 顺延）、`MainActivity.kt` / `CloudDriveScreen.kt`（「网盘搜片」改直达 `openSearch(mode=SHARE)`）、`MyQuarkScreen.kt`（左栏多级树 + 面包屑可点跳转 + 单条重命名菜单）、`QuarkShareKit.kt`（`renameFile` 串行改名）、`MetadataStore.kt`（本地条目）、`MERGE-UPSTREAM.md`（改动点清单）。
+`SpiderJarTrust.kt`（asset 批准）、`TvBoxSpiderRuntime.kt`（超时按源）、`TvBoxModels.kt`（`manualOnly`）、`TvBoxManager.kt`（内置源注册）、`PlaybackService.kt`（manualOnly 放行 + 快路径 + 二次匹配回退 + `preferredLineFor` 默认夸克）、`DetailScreen.kt`（两 tab + 夸克资源区 + 自动顺延状态渲染 + 已转存默认选中）、`SearchScreen.kt`（`影视 / 网盘分享` 模式切换 + 网盘分享结果视图 + `saveToPandaTV` 顺延）、`MainActivity.kt` / `CloudDriveScreen.kt`（撤销「网盘搜片」按钮，首页顶栏改为「搜索 / 我的夸克 / 设置」，「搜索」进 `SearchScreen` 后页内切「网盘分享」，「我的夸克」直达 `MyQuarkScreen`）、`MyQuarkScreen.kt`（左栏多级树 + 面包屑可点跳转 + 单条重命名菜单）、`QuarkShareKit.kt`（`renameFile` 串行改名）、`MetadataStore.kt`（本地条目）、`MERGE-UPSTREAM.md`（改动点清单）。
 
 **彻底丢弃（不要移植）**
 `PlayerScreen` 全部 bypass 分支与 `bypass*` 字段、`surrogateItem` / `db-` 替身生成、`DanmuView.load(meta)` 补丁、`Screen.kt` / `MainActivity.kt` 的 11 参 `openPlayer` 重载、`DetailSourceHub` 中的 `probeSites / SiteLine / episodesOf`、`QuarkBypassVersions` 的 bypass 专属用法、`ShareSearchScreen.kt` 独立页与「分享搜索页存根目录」逻辑、`DESIGN-A-bypass.md`。
@@ -390,7 +390,7 @@ site.key == "quark" 时：
 | 12 | 目录名正名与旧目录兼容 | 新转存落「PandaTV转存/分类」；网盘已有「Padas转存」时旧记录仍能恢复直读，不新建 Padas 目录 |
 | 13 | 我的夸克多级目录树 | 左栏 ≥4 级展开/折叠（+ / −），仅展开时列目录；左/右键收放、上/下遍历可见节点、OK 进入或播放；面包屑任一段可点跳转且树焦点同步 |
 | 14 | 已转存默认夸克与覆写 | 有有效转存记录的片子：详情页默认选中「夸克网盘」并显示「已转存 · 默认夸克直读播放」，从搜索/历史/继续观看进入也默认夸克起播且日志无 `searchOwn` / `saveShare`；手动切到其它源并播放成功后，重进保持用户所选源，不抢回夸克；删掉网盘文件或未登录时回退自动选源 |
-| 15 | 搜索页「影视 / 网盘分享」模式切换与双入口 | 首页「网盘搜片」直达搜索页并选中「网盘分享」；两模式切换保留关键词、结果不混排、返回重进保持模式；网盘分享为全宽 3 列卡片网格（无「本次结果」统计栏、无「有效」/「4K」徽章行，按标题画质分排序），每卡有「转存并播放」（主）与「预览内容 ›」（次）；上/下切卡、左/右切动作、OK 执行；主入口一次转存落 `PandaTV转存/分类` 并统一 `openPlayer` 起播、首条失效自动顺延；次入口只读预览分享内文件清单（同样不显示有效性/画质徽章），日志无 `saveShare` / 无 `quark-transfers.json` 写入，失效分享在预览阶段即标「已跳过」并顺延，确认后转存不自动起播且 toast 引导「我的夸克 ›」；「影视」模式无夸克日志 |
+| 15 | 搜索页「影视 / 网盘分享」模式切换与双入口 | 首页顶栏为「搜索 / 我的夸克 / 设置」（无「网盘搜片」独立按钮，无搜索页内「我的夸克 ›」下钻）；首页「搜索」进入后页内切「网盘分享」，「我的夸克」直达目录树；两模式切换保留关键词、结果不混排、返回重进保持模式；网盘分享为全宽 3 列卡片网格（无「本次结果」统计栏、无「有效」/「4K」徽章行，按标题画质分排序），每卡有「转存并播放」（主）与「预览内容 ›」（次）；上/下切卡、左/右切动作、OK 执行；主入口一次转存落 `PandaTV转存/分类` 并统一 `openPlayer` 起播、首条失效自动顺延；次入口只读预览分享内文件清单（同样不显示有效性/画质徽章），日志无 `saveShare` / 无 `quark-transfers.json` 写入，失效分享在预览阶段即标「已跳过」并顺延，确认后转存不自动起播且 toast 引导「我的夸克」；「影视」模式无夸克日志 |
 | 16 | 转存后规范化命名与手动重命名 | 转存拆字目录后，日志有 `POST /1/clouddrive/file/rename`，网盘顶层目录变为标准片名，`quark-transfers.json` 的 `topFid` 不变、`savedName` 更新、记录 `originalName`；重进详情页与「我的夸克」仍按 fid 直读/选集正常；人为模拟 rename 失败时仍正常起播并提示可手动重命名；「我的夸克」菜单键重命名后当前目录刷新且播放不受影响；文案不出现「防和谐 / 防失效」承诺 |
 
 ---
