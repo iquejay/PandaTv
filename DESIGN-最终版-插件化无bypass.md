@@ -1,6 +1,6 @@
 # PandaTV 夸克网盘接入 · 最终设计（基于 master / 插件化 / 无 bypass）
 
-- 日期：2026-12-23；修订：2026-12-24（转存目录正名 `PandaTV转存` + 详情页公开分享转存失败自动顺延 + 「我的夸克」多级可展开目录树 + 已转存默认夸克 + 网盘搜片并入搜索页模式切换 + 网盘分享卡片「转存并播放 / 预览内容」双入口）
+- 日期：2026-12-23；修订：2026-12-24（转存目录正名 `PandaTV转存` + 详情页公开分享转存失败自动顺延 + 「我的夸克」多级可展开目录树 + 已转存默认夸克 + 网盘搜片并入搜索页模式切换 + 网盘分享卡片「转存并播放 / 预览内容」双入口 + 转存后规范化命名与和谐风险边界）
 - 基线：`master` = `e1bd5cf`（`v1.2.14`，`upstream/master`），**干净上游**，不含 bypass、不含夸克桥接、不含自建网盘 UI、不含 `asset://` 内置 JAR、`TvBoxSite` 无 `manualOnly`
 - 状态：设计定稿（未写代码）；取代此前所有试错方案
 - 取代关系：
@@ -77,6 +77,7 @@
 | 我的夸克目录树 | 左栏多级可展开/折叠树（+ / − / ›），展开才 `listFiles` 懒加载；面包屑可点跳转；上/下遍历可见节点、左/右收放、OK 进入或播放 | 2026-12-24 新增，见 §4.7；旧分支仅支持整页逐级钻取、面包屑只读 |
 | 已转存默认夸克 | 有**有效**转存记录时，详情页与播放页默认选中「夸克网盘」并走快路径直读；本质是写入 master 的 `preferred[item.id]` 偏好记忆，`manualOnly` 不变、不进自动选源、不搜索不转存；用户手动切源成功后覆写偏好 | 2026-12-24 新增，见 §4.8；兼顾「打开即直读」与「不抢自动选源」 |
 | 搜索页模式切换 | 「网盘搜片」并入 `SearchScreen`：搜索框下加「影视 / 网盘分享」切换，共用关键词与 D-pad 键盘但**结果不混排**；首页「网盘搜片」按钮直达 `mode=SHARE`；「我的夸克 ›」在该模式内 | 2026-12-24 拍板，见 §4.9；两类数据源与主动作不同，混排会污染 master 搜索与 `manualOnly` 边界 |
+| 转存后规范化命名 | 转存成功后 best-effort 用 `POST /1/clouddrive/file/rename` 把顶层目录/单视频改成标准片名（豆瓣优先，否则清洗分享标题），只改 fid 对应的显示名，记 `originalName` 可回滚；失败不影响播放；「我的夸克」另有单条手动重命名 | 2026-12-24 新增，见 §4.10；分享方拆字/谐音导致名字乱；**改名只管可读性，不承诺防和谐**（平台按内容哈希与源头分享链清理） |
 
 ---
 
@@ -117,7 +118,7 @@
   - `sources()` 在登录夸克后追加固定手动项「夸克网盘」（`sourceKey="tvbox:quark"`），并支持该源下同目录版本文件子项；
   - 沿用 master 的 `preferred[item.id]` 与首帧 `confirmPlayback` 记住 `lineKey`；`preferredLineFor(item)` 在**无用户显式偏好**且存在有效转存记录时返回 `"tvbox:quark"`（见 §4.8），不改动 `candidates()` 的自动模式排除规则。
 
-### 3.4 宿主侧三个纯逻辑组件（新增，均可 JVM 单测）
+### 3.4 宿主侧纯逻辑组件（新增，均可 JVM 单测）
 
 | 组件 | 职责 | 来源 |
 |---|---|---|
@@ -126,6 +127,7 @@
 | `QuarkOwnLookup.kt` | `find(kit, store, itemId, title)`：记录 topFid 直定位 → 目录按 fid/名找视频 → 无记录按名扫 PandaTV 布局（兼容旧 Padas 目录名）；`scoreName` 标点容错 | 旧分支 `9dd40ea` |
 | `QuarkShareFallback.kt`（新增纯逻辑） | 公开分享列表的「失败分类 + 顺延决策」：输入 `(hits, startIndex, attempt)`，输出 `继续下一条 / 中止 / 成功` 与可读原因；不依赖 Android UI，可 JVM 单测 | 见 §4.6 |
 | `QuarkDefaultRoute.kt`（新增纯逻辑） | `shouldDefaultToQuark(item, hasExplicitPref, store, lookup, loggedIn)`：判定是否把「夸克网盘」设为该作品默认线路；仅依赖已有记录与快路径命中，可 JVM 单测 | 见 §4.8 |
+| `QuarkNameNormalizer.kt`（新增纯逻辑） | `standardName(item, hit)`、`sanitize(name, keepExt)`：生成标准片名并过滤非法字符/长度/扩展名，供转存后自动整理与「我的夸克」手动重命名共用，可 JVM 单测 | 见 §4.10 |
 
 **单一保存入口**：详情页夸克 tab 与搜索页「网盘分享」模式必须共用同一个 `saveToPandaTV(item, share)`，统一落「PandaTV转存/分类」，并复用 `QuarkShareFallback` 自动顺延；避免再次出现旧分支「分享搜索页存根目录、失败不顺延」的割裂。已存在的旧「Padas转存」目录继续通过 `QuarkTransferStore` 的 topFid 与 `pickRootDir` 兼容读取，用户无需手动迁移。
 
@@ -302,6 +304,29 @@ site.key == "quark" 时：
 
 **实现落点**：`SearchScreen.kt` 增 `mode` 参数、模式切换行、`mode=SHARE` 的 3 列卡片网格（含「转存并播放 / 预览内容」双动作焦点）与只读预览弹层（复用 `ShareSearchScreen.kt` 的搜索逻辑与插件 `inspectShare`，迁出独立页）；`Navigator.openShareSearch()` 改为 `openSearch(mode = SHARE)`；`MainActivity` / `CloudDriveScreen` 的「网盘搜片」按钮改调新入口；`saveToPandaTV` 与 `QuarkShareFallback` 由详情页与搜索页共用，预览阶段复用 `QuarkShareFallback.classify` 提前剔除失效分享；「转存并播放」成功后与详情页一样以 `preferred[item.id] = "tvbox:quark"` 调 `nav.openPlayer`，与 §4.8 偏好记忆保持一致。
 
+### 4.10 转存后规范化命名与「和谐」风险边界（2026-12-24 新增）
+
+**为什么需要**：公开分享目录/文件名常被资源方改成拆字、谐音、广告串（如「H又欠印Lai龍岁…」），导致「我的夸克」里难以辨认；现有实现是靠 `QuarkTransferStore.topFid` 绕过乱名，而不是整理名称。
+
+**技术上能改名**：夸克网页端提供 `POST https://drive-pc.quark.cn/1/clouddrive/file/rename?pr=ucpro&fr=pc&uc_param_str=`，body `{"fid": "...", "file_name": "..."}`，复用现有扫码 Cookie 即可调用（与 `QuarkShareKit.saveShare` 同一鉴权体系）。限制：非法字符 `\ / : * ? " < > |`、名称（含扩展名）≤255 字符、保留扩展名、不为空且不以点/空格结尾；命中风控或名称含违规词时返回失败。
+
+**「改名后会被夸克和谐？」的准确口径**
+1. **改名不会主动招来和谐**：拆字/谐音是资源方为了躲避**公开分享链接的标题审核**；转存到自己的私有网盘后不再走公开分享审核，把名字整理成正常片名不会重新触发该链路。
+2. **改名也救不了已被盯上的文件**：平台清理主要依据**文件哈希 / 数字指纹**与源头分享链，转存多为秒传引用；若文件哈希进黑名单或源头被清，改成任何名字都会失效。因此「改名防和谐」不成立，UI 与文档**不承诺改名保命**，也不建议为了避审而改名。
+3. **改名本身的风险**：仅在于新名称含违规词导致 rename 失败、或平台依用户协议对违规内容不通知处理；文件失效仍按既有 `QuarkShareFallback` 顺延 / 失效转存记录清理处理，与是否改名无关。
+
+**交互设计（best-effort，不改变 fid 主键）**
+| 项 | 规则 |
+|---|---|
+| 自动生成新名 | 转存成功后按优先级取：豆瓣 `item.title` (+ `year`) → `MediaHit` 标题清洗（去网址/站点后缀/广告词、折叠空白）→ 保留原名；仅作用于**顶层转存目录**，以及转存结果为单视频时的文件名（保留扩展名），**不递归批量改内部文件**，避免请求风暴与风控 |
+| 名称清洗 | `QuarkNameNormalizer.sanitize(name, keepExt)`：过滤非法字符、去首尾空格与点、≤255 字符截断且保留扩展名；生成纯 JVM 单测 |
+| 写入与回滚 | 复用 `QuarkShareKit` 的串行 `saveMutex` 限流；成功仅更新 `QuarkTransferStore.savedName` 并记录 `originalName`（可回滚），清目录树父节点缓存；`topFid` 不变，`QuarkOwnLookup` 快路径与播放链路完全不受影响 |
+| 失败语义 | 改名失败**不阻断**转存与播放，保留原名并在状态条给轻提示「已转存，名称整理失败，可在『我的夸克』手动重命名」；用户未登录/网络异常时跳过改名 |
+| 手动入口 | 「我的夸克」目录树节点与文件行支持菜单键 →「重命名」，输入走同一 `sanitize`，改完清缓存并刷新当前目录；不提供批量改名 |
+| 文案口径 | 只写「整理名称，便于识别」，不写「防和谐 / 防失效」 |
+
+**实现落点**：宿主侧 `QuarkShareKit.renameFile(fid, newName)` + 纯逻辑 `QuarkNameNormalizer.kt`；`saveToPandaTV` 在 `saveShare` 成功后 best-effort 调用；`QuarkTransferStore.Record` 增 `originalName` 字段（向后兼容，缺省为空）；`MyQuarkScreen` 增单条重命名菜单。
+
 ---
 
 ## 5. 安全与授权边界
@@ -321,7 +346,7 @@ site.key == "quark" 时：
 |---|---|---|
 | **S0 插件基线** | 从 master 建分支；搬入纯 Kotlin 夸克客户端 + `tv/quark-spider`；`asset://` 内置 JAR 加载；注册 `manualOnly` 源；凭证注入；`pluginCallTimeoutMs` | 插件进程起来；`detail(quark, own:...)` / `play(quark, ...)` 返回 m3u8；线路面板出现「夸克网盘」 |
 | **S1 转存与快路径** | `QuarkSaveLayout`（`ROOT_DIR = "PandaTV转存"` + 旧 Padas 只读兼容）/ `QuarkTransferStore` / `QuarkOwnLookup`；`searchCustomRouteCandidates` 快路径 + 二次匹配回退；统一 `saveToPandaTV` | 播放页手选夸克 ≤10s 起播；详情转存落 `PandaTV转存/电影` 且重进恢复「已转存」 |
-| **S2 UI 入口收敛** | 详情页两 tab（无站点探测）；公开分享排序 + `QuarkShareFallback` 自动顺延；搜索页「影视 / 网盘分享」模式切换（首页「网盘搜片」直达 `mode=SHARE`）+ 3 列卡片网格（「转存并播放 / 预览内容」双入口）+ 只读预览弹层；「我的夸克」多级可展开目录树（`QuarkDirTree`）；已转存默认夸克（`QuarkDefaultRoute` + `preferredLineFor`）；「我的夸克」以 `ql:` 本地条目入统一 `openPlayer`；`MetadataStore` 扩展 | 各入口都能起播；第 1 条失效自动顺延至可用项、登录/网络错立即中止；两种搜索模式结果不混排、切换保词；网盘分享卡片可直接「转存并播放」并起播，也可切「预览内容」只读先看（无 `saveShare` / 无转存记录）再确认转存；目录树≥4 级展开/折叠、面包屑可点跳转；有已转存时详情页与播放页默认夸克、手动切源后不抢回；历史/继续观看/弹幕/选集/下一集正常；全仓 `grep bypass` 为 0 |
+| **S2 UI 入口收敛** | 详情页两 tab（无站点探测）；公开分享排序 + `QuarkShareFallback` 自动顺延；搜索页「影视 / 网盘分享」模式切换（首页「网盘搜片」直达 `mode=SHARE`）+ 3 列卡片网格（「转存并播放 / 预览内容」双入口）+ 只读预览弹层；「我的夸克」多级可展开目录树（`QuarkDirTree`）；已转存默认夸克（`QuarkDefaultRoute` + `preferredLineFor`）；「我的夸克」以 `ql:` 本地条目入统一 `openPlayer`、多级树单条重命名；转存后 best-effort 规范化顶层名称（`QuarkNameNormalizer` + `QuarkShareKit.renameFile`）；`MetadataStore` 扩展 | 各入口都能起播；第 1 条失效自动顺延至可用项、登录/网络错立即中止；两种搜索模式结果不混排、切换保词；网盘分享卡片可直接「转存并播放」并起播，也可切「预览内容」只读先看（无 `saveShare` / 无转存记录）再确认转存；目录树≥4 级展开/折叠、面包屑可点跳转；有已转存时详情页与播放页默认夸克、手动切源后不抢回；历史/继续观看/弹幕/选集/下一集正常；全仓 `grep bypass` 为 0 |
 | **S3 通用能力** | `episodePlan` 分组、同目录版本切换、清晰度展示、OSD 与失败态打磨 | 真机矩阵全过（§8）；`assembleDebug` + `testDebugUnitTest` 通过 |
 
 ---
@@ -332,10 +357,10 @@ site.key == "quark" 时：
 `tv/quark-spider/…/QuarkClient.kt`、`QuarkOwnLookup.kt`、`QuarkSaveLayout.kt`（`ROOT_DIR` 改 `PandaTV转存`）、`QuarkTransferStore.kt`、`QuarkEpisodeParser.kt`、`QuarkPlayPrepare.kt`、`QuarkPlaybackMapper.kt`、`QuarkSavedLocator.kt`、`QuarkVideoFilter.kt`、`PanSouSearch.kt`、对应单测、`resources/community/` 体检工具与清单。
 
 **新增**
-`QuarkShareFallback.kt` + 单测（公开分享失败分类与顺延决策，见 §4.6）；`QuarkDirTree.kt` + 单测（多级目录树节点状态、可见序列、展开/折叠与焦点移动，见 §4.7）；`QuarkDefaultRoute.kt` + 单测（已转存默认夸克判定，见 §4.8）。
+`QuarkShareFallback.kt` + 单测（公开分享失败分类与顺延决策，见 §4.6）；`QuarkDirTree.kt` + 单测（多级目录树节点状态、可见序列、展开/折叠与焦点移动，见 §4.7）；`QuarkDefaultRoute.kt` + 单测（已转存默认夸克判定，见 §4.8）；`QuarkNameNormalizer.kt` + 单测（标准片名生成与非法字符/长度清洗，见 §4.10）。
 
 **在 master 上小改**
-`SpiderJarTrust.kt`（asset 批准）、`TvBoxSpiderRuntime.kt`（超时按源）、`TvBoxModels.kt`（`manualOnly`）、`TvBoxManager.kt`（内置源注册）、`PlaybackService.kt`（manualOnly 放行 + 快路径 + 二次匹配回退 + `preferredLineFor` 默认夸克）、`DetailScreen.kt`（两 tab + 夸克资源区 + 自动顺延状态渲染 + 已转存默认选中）、`SearchScreen.kt`（`影视 / 网盘分享` 模式切换 + 网盘分享结果视图 + `saveToPandaTV` 顺延）、`MainActivity.kt` / `CloudDriveScreen.kt`（「网盘搜片」改直达 `openSearch(mode=SHARE)`）、`MyQuarkScreen.kt`（左栏多级树 + 面包屑可点跳转）、`MetadataStore.kt`（本地条目）、`MERGE-UPSTREAM.md`（改动点清单）。
+`SpiderJarTrust.kt`（asset 批准）、`TvBoxSpiderRuntime.kt`（超时按源）、`TvBoxModels.kt`（`manualOnly`）、`TvBoxManager.kt`（内置源注册）、`PlaybackService.kt`（manualOnly 放行 + 快路径 + 二次匹配回退 + `preferredLineFor` 默认夸克）、`DetailScreen.kt`（两 tab + 夸克资源区 + 自动顺延状态渲染 + 已转存默认选中）、`SearchScreen.kt`（`影视 / 网盘分享` 模式切换 + 网盘分享结果视图 + `saveToPandaTV` 顺延）、`MainActivity.kt` / `CloudDriveScreen.kt`（「网盘搜片」改直达 `openSearch(mode=SHARE)`）、`MyQuarkScreen.kt`（左栏多级树 + 面包屑可点跳转 + 单条重命名菜单）、`QuarkShareKit.kt`（`renameFile` 串行改名）、`MetadataStore.kt`（本地条目）、`MERGE-UPSTREAM.md`（改动点清单）。
 
 **彻底丢弃（不要移植）**
 `PlayerScreen` 全部 bypass 分支与 `bypass*` 字段、`surrogateItem` / `db-` 替身生成、`DanmuView.load(meta)` 补丁、`Screen.kt` / `MainActivity.kt` 的 11 参 `openPlayer` 重载、`DetailSourceHub` 中的 `probeSites / SiteLine / episodesOf`、`QuarkBypassVersions` 的 bypass 专属用法、`ShareSearchScreen.kt` 独立页与「分享搜索页存根目录」逻辑、`DESIGN-A-bypass.md`。
@@ -361,6 +386,7 @@ site.key == "quark" 时：
 | 13 | 我的夸克多级目录树 | 左栏 ≥4 级展开/折叠（+ / −），仅展开时列目录；左/右键收放、上/下遍历可见节点、OK 进入或播放；面包屑任一段可点跳转且树焦点同步 |
 | 14 | 已转存默认夸克与覆写 | 有有效转存记录的片子：详情页默认选中「夸克网盘」并显示「已转存 · 默认夸克直读播放」，从搜索/历史/继续观看进入也默认夸克起播且日志无 `searchOwn` / `saveShare`；手动切到其它源并播放成功后，重进保持用户所选源，不抢回夸克；删掉网盘文件或未登录时回退自动选源 |
 | 15 | 搜索页「影视 / 网盘分享」模式切换与双入口 | 首页「网盘搜片」直达搜索页并选中「网盘分享」；两模式切换保留关键词、结果不混排、返回重进保持模式；网盘分享为全宽 3 列卡片网格（无「本次结果」统计栏），每卡有「转存并播放」（主）与「预览内容 ›」（次）；上/下切卡、左/右切动作、OK 执行；主入口一次转存落 `PandaTV转存/分类` 并统一 `openPlayer` 起播、首条失效自动顺延；次入口只读预览分享内文件清单，日志无 `saveShare` / 无 `quark-transfers.json` 写入，失效分享在预览阶段即标「已跳过」并顺延，确认后转存不自动起播且 toast 引导「我的夸克 ›」；「影视」模式无夸克日志 |
+| 16 | 转存后规范化命名与手动重命名 | 转存拆字目录后，日志有 `POST /1/clouddrive/file/rename`，网盘顶层目录变为标准片名，`quark-transfers.json` 的 `topFid` 不变、`savedName` 更新、记录 `originalName`；重进详情页与「我的夸克」仍按 fid 直读/选集正常；人为模拟 rename 失败时仍正常起播并提示可手动重命名；「我的夸克」菜单键重命名后当前目录刷新且播放不受影响；文案不出现「防和谐 / 防失效」承诺 |
 
 ---
 
