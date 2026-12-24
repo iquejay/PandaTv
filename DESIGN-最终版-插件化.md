@@ -1,6 +1,6 @@
 # PandaTV 夸克网盘接入 · 最终设计（基于 master / 插件化 / 统一播放通道）
 
-- 日期：2026-12-23；修订：2026-12-24（转存目录正名 `PandaTV转存` + 详情页公开分享转存失败自动顺延 + 「我的夸克」多级可展开目录树 + 已转存默认夸克 + 网盘搜片并入搜索页模式切换 + 网盘分享与影视模式统一为 poster 海报墙 + 转存后规范化命名与和谐风险边界 + 首页入口收口：撤「网盘搜片」按钮，「我的夸克」升顶栏一级入口）
+- 日期：2026-12-23；修订：2026-12-24（转存目录正名 `PandaTV转存` + 详情页公开分享转存失败自动顺延 + 「我的夸克」多级可展开目录树 + 已转存默认夸克 + 网盘搜片并入搜索页模式切换 + 网盘分享与「我的夸克」右栏均统一为与影视一致的 2:3 海报墙 + 转存后规范化命名与和谐风险边界 + 首页入口收口：撤「网盘搜片」按钮，「我的夸克」升顶栏一级入口）
 - 基线：`master` = `e1bd5cf`（`v1.2.14`，`upstream/master`），**干净上游**，不含旧分支的播放桥接、不含自建网盘 UI、不含 `asset://` 内置 JAR、`TvBoxSite` 无 `manualOnly`
 - 状态：设计定稿（未写代码）；取代此前所有试错方案
 - 取代关系：
@@ -244,7 +244,8 @@ site.key == "quark" 时：
 | 返回键 | 先收起最深层展开节点 / 退回上一级目录，到根后再退出页面 |
 
 - 右侧顶部面包屑 `我的网盘 / PandaTV转存 / 电影` **每一段可点跳转**，同步树展开状态与焦点，替代旧分支「面包屑只读 + 返回键整页退一级」。
-- 右侧视频卡片沿用现有排序（目录在前、文件在后，各自按名称升序）与匹配规则（命中豆瓣 `db-`，未命中注册 `ql:<fid-hash>` 本地条目），命中豆瓣时展示 `backdrop/poster` 剧照背景，未命中用渐变底 + 片名文字兜底；全部收敛到 `nav.openPlayer`，播放链路唯一。
+- 右侧内容区**默认 6 列 2:3 竖版海报墙**，与影视模式及 S7 网盘分享共用 `Theme.MediaCardView` 的卡片比例、圆角与焦点环；复用 `QuarkPosterResolver` 从文件名清洗片名+年份 → 查 master `TitleSearchIndex` / `douban.titleHints()` 取真实海报，高置信命中显示竖版海报，未命中用 `MediaCardView` 自带渐变底 + 片名文字兜底（不留空白、不拉伸剧照）；海报下方为清洗后片名 + 体积/画质/匹配状态元信息。路径行右侧提供「海报 / 列表」切换（默认海报；列表视图保留原始文件名、体积、匹配状态与重命名入口），视图选择随页面记忆。
+- 排序沿用现有规则（目录在前、文件在后，各自按名称升序），匹配规则不变（命中豆瓣 `db-`，未命中注册 `ql:<fid-hash>` 本地条目）；上/下/左/右切卡，`OK` 统一走 `nav.openPlayer` 直接播放，菜单键打开操作菜单（视图切换 / 重命名 / 删除 / 查看详情）；播放链路唯一。
 
 **实现落点**：新增纯逻辑 `QuarkDirTree.kt`（`visibleNodes / toggle / pathTo / focusMove`，可 JVM 单测）；`MyQuarkScreen.kt` 只做树渲染、`listFiles` 懒加载与右侧内容区联动。
 
@@ -356,7 +357,7 @@ site.key == "quark" 时：
 |---|---|---|
 | **S0 插件基线** | 从 master 建分支；搬入纯 Kotlin 夸克客户端 + `tv/quark-spider`；`asset://` 内置 JAR 加载；注册 `manualOnly` 源；凭证注入；`pluginCallTimeoutMs` | 插件进程起来；`detail(quark, own:...)` / `play(quark, ...)` 返回 m3u8；线路面板出现「夸克网盘」 |
 | **S1 转存与快路径** | `QuarkSaveLayout`（`ROOT_DIR = "PandaTV转存"` + 旧 Padas 只读兼容）/ `QuarkTransferStore` / `QuarkOwnLookup`；`searchCustomRouteCandidates` 快路径 + 二次匹配回退；统一 `saveToPandaTV` | 播放页手选夸克 ≤10s 起播；详情转存落 `PandaTV转存/电影` 且重进恢复「已转存」 |
-| **S2 UI 入口收敛** | 详情页两 tab（无站点探测）；公开分享排序 + `QuarkShareFallback` 自动顺延；搜索页「影视 / 网盘分享」模式切换（首页「搜索」进入后页内切「网盘分享」，首页顶栏「我的夸克」直达目录树）+ 与影视模式一致的 6 列 2:3 海报墙（`QuarkPosterResolver` + `Theme.MediaCardView`，OK 转存播放 / 菜单键只读预览）+ 只读预览弹层；「我的夸克」多级可展开目录树（`QuarkDirTree`）；已转存默认夸克（`QuarkDefaultRoute` + `preferredLineFor`）；「我的夸克」以 `ql:` 本地条目入统一 `openPlayer`、多级树单条重命名；转存后 best-effort 规范化顶层名称（`QuarkNameNormalizer` + `QuarkShareKit.renameFile`）；`MetadataStore` 扩展 | 各入口都能起播；第 1 条失效自动顺延至可用项、登录/网络错立即中止；两种搜索模式结果不混排、切换保词；网盘分享为 6 列 2:3 海报墙（命中豆瓣显示海报、未命中渐变底+片名兜底），OK 可直接「转存并播放」并起播，菜单键可「预览内容」只读先看（无 `saveShare` / 无转存记录）再确认转存，返回后焦点回到原海报卡；目录树≥4 级展开/折叠、面包屑可点跳转；有已转存时详情页与播放页默认夸克、手动切源后不抢回；历史/继续观看/弹幕/选集/下一集正常；全仓无旧分支播放桥接代码与专属字段 |
+| **S2 UI 入口收敛** | 详情页两 tab（无站点探测）；公开分享排序 + `QuarkShareFallback` 自动顺延；搜索页「影视 / 网盘分享」模式切换（首页「搜索」进入后页内切「网盘分享」，首页顶栏「我的夸克」直达目录树）+ 与影视模式一致的 6 列 2:3 海报墙（`QuarkPosterResolver` + `Theme.MediaCardView`，OK 转存播放 / 菜单键只读预览）+ 只读预览弹层；「我的夸克」多级可展开目录树（`QuarkDirTree`）+ 右栏 6 列 2:3 海报墙（复用 `QuarkPosterResolver` + `Theme.MediaCardView`，海报/列表切换）；已转存默认夸克（`QuarkDefaultRoute` + `preferredLineFor`）；「我的夸克」以 `ql:` 本地条目入统一 `openPlayer`、多级树单条重命名；转存后 best-effort 规范化顶层名称（`QuarkNameNormalizer` + `QuarkShareKit.renameFile`）；`MetadataStore` 扩展 | 各入口都能起播；第 1 条失效自动顺延至可用项、登录/网络错立即中止；两种搜索模式结果不混排、切换保词；网盘分享为 6 列 2:3 海报墙（命中豆瓣显示海报、未命中渐变底+片名兜底），OK 可直接「转存并播放」并起播，菜单键可「预览内容」只读先看（无 `saveShare` / 无转存记录）再确认转存，返回后焦点回到原海报卡；目录树≥4 级展开/折叠、面包屑可点跳转；「我的夸克」右栏默认 6 列 2:3 海报墙（命中豆瓣显示真实竖版海报、未命中渐变底+片名兜底，无剧照拉伸），可切「列表」视图，OK 直接播放、菜单键操作；有已转存时详情页与播放页默认夸克、手动切源后不抢回；历史/继续观看/弹幕/选集/下一集正常；全仓无旧分支播放桥接代码与专属字段 |
 | **S3 通用能力** | `episodePlan` 分组、同目录版本切换、清晰度展示、OSD 与失败态打磨 | 真机矩阵全过（§8）；`assembleDebug` + `testDebugUnitTest` 通过 |
 
 ---
@@ -367,7 +368,7 @@ site.key == "quark" 时：
 `tv/quark-spider/…/QuarkClient.kt`、`QuarkOwnLookup.kt`、`QuarkSaveLayout.kt`（`ROOT_DIR` 改 `PandaTV转存`）、`QuarkTransferStore.kt`、`QuarkEpisodeParser.kt`、`QuarkPlayPrepare.kt`、`QuarkPlaybackMapper.kt`、`QuarkSavedLocator.kt`、`QuarkVideoFilter.kt`、`PanSouSearch.kt`、对应单测、`resources/community/` 体检工具与清单。
 
 **新增**
-`QuarkShareFallback.kt` + 单测（公开分享失败分类与顺延决策，见 §4.6）；`QuarkDirTree.kt` + 单测（多级目录树节点状态、可见序列、展开/折叠与焦点移动，见 §4.7）；`QuarkDefaultRoute.kt` + 单测（已转存默认夸克判定，见 §4.8）；`QuarkNameNormalizer.kt` + 单测（标准片名生成与非法字符/长度清洗，见 §4.10）；`QuarkPosterResolver.kt` + 单测（分享标题清洗片名+年份、豆瓣索引高置信海报匹配与缓存，见 §4.9）。
+`QuarkShareFallback.kt` + 单测（公开分享失败分类与顺延决策，见 §4.6）；`QuarkDirTree.kt` + 单测（多级目录树节点状态、可见序列、展开/折叠与焦点移动，见 §4.7）；`QuarkDefaultRoute.kt` + 单测（已转存默认夸克判定，见 §4.8）；`QuarkNameNormalizer.kt` + 单测（标准片名生成与非法字符/长度清洗，见 §4.10）；`QuarkPosterResolver.kt` + 单测（分享标题与网盘文件名清洗片名+年份、豆瓣索引高置信海报匹配与缓存，§4.7 与 §4.9 共用）。
 
 **在 master 上小改**
 `SpiderJarTrust.kt`（asset 批准）、`TvBoxSpiderRuntime.kt`（超时按源）、`TvBoxModels.kt`（`manualOnly`）、`TvBoxManager.kt`（内置源注册）、`PlaybackService.kt`（manualOnly 放行 + 快路径 + 二次匹配回退 + `preferredLineFor` 默认夸克）、`DetailScreen.kt`（两 tab + 夸克资源区 + 自动顺延状态渲染 + 已转存默认选中）、`SearchScreen.kt`（`影视 / 网盘分享` 模式切换 + 网盘分享结果视图 + `saveToPandaTV` 顺延）、`MainActivity.kt` / `CloudDriveScreen.kt`（撤销「网盘搜片」按钮，首页顶栏改为「搜索 / 我的夸克 / 设置」，「搜索」进 `SearchScreen` 后页内切「网盘分享」，「我的夸克」直达 `MyQuarkScreen`）、`MyQuarkScreen.kt`（左栏多级树 + 面包屑可点跳转 + 单条重命名菜单）、`QuarkShareKit.kt`（`renameFile` 串行改名）、`MetadataStore.kt`（本地条目）、`MERGE-UPSTREAM.md`（改动点清单）。
@@ -397,6 +398,7 @@ site.key == "quark" 时：
 | 14 | 已转存默认夸克与覆写 | 有有效转存记录的片子：详情页默认选中「夸克网盘」并显示「已转存 · 默认夸克直读播放」，从搜索/历史/继续观看进入也默认夸克起播且日志无 `searchOwn` / `saveShare`；手动切到其它源并播放成功后，重进保持用户所选源，不抢回夸克；删掉网盘文件或未登录时回退自动选源 |
 | 15 | 搜索页「影视 / 网盘分享」模式切换与双入口 | 首页顶栏为「搜索 / 我的夸克 / 设置」（无「网盘搜片」独立按钮，无搜索页内「我的夸克 ›」下钻）；首页「搜索」进入后页内切「网盘分享」，「我的夸克」直达目录树；两模式切换保留关键词、结果不混排、返回重进保持模式；网盘分享与影视模式同为 6 列 2:3 海报墙（复用 `Theme.MediaCardView`，命中豆瓣显示海报、未命中渐变底+片名兜底；无「本次结果」统计栏、无「有效」/「4K」徽章行，按标题画质分排序），上/下/左/右切卡；OK 主动作一次转存落 `PandaTV转存/分类` 并统一 `openPlayer` 起播、首条失效自动顺延；菜单键次入口只读预览分享内文件清单（含海报缩略图，返回后焦点回原卡）（同样不显示有效性/画质徽章），日志无 `saveShare` / 无 `quark-transfers.json` 写入，失效分享在预览阶段即标「已跳过」并顺延，确认后转存不自动起播且 toast 引导「我的夸克」；「影视」模式无夸克日志 |
 | 16 | 转存后规范化命名与手动重命名 | 转存拆字目录后，日志有 `POST /1/clouddrive/file/rename`，网盘顶层目录变为标准片名，`quark-transfers.json` 的 `topFid` 不变、`savedName` 更新、记录 `originalName`；重进详情页与「我的夸克」仍按 fid 直读/选集正常；人为模拟 rename 失败时仍正常起播并提示可手动重命名；「我的夸克」菜单键重命名后当前目录刷新且播放不受影响；文案不出现「防和谐 / 防失效」承诺 |
+| 17 | 「我的夸克」海报墙与视图切换 | 右栏默认 6 列 2:3 竖版海报墙（与影视模式/S7 同款卡片与焦点环）；命中豆瓣显示真实竖版海报、未命中渐变底+片名文字兜底，无剧照拉伸与空白占位；路径行右侧「海报 / 列表」可切，列表视图保留原始文件名与匹配状态；OK 直接 `nav.openPlayer` 起播、菜单键出操作菜单；页头「共 N 个视频 · 仅展示视频」与实际视频数一致 |
 
 ---
 
