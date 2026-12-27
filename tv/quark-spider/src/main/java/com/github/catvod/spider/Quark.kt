@@ -31,8 +31,10 @@ class Quark : Spider() {
         val c = client ?: return ""
         val keyword = key.trim()
         if (keyword.isEmpty()) return JSONObject().put("list", JSONArray()).toString()
+        val t0 = System.currentTimeMillis()
         val viaOwn = runCatching { c.hasPandaTvRoot() }.getOrDefault(false)
         val list = if (viaOwn) ownList(c, keyword) else shareList(c, keyword)
+        Log.i(TAG, "search key=$keyword viaOwn=$viaOwn n=${list.length()} in ${System.currentTimeMillis() - t0}ms")
         return JSONObject().put("list", list).toString()
     }
 
@@ -78,11 +80,14 @@ class Quark : Spider() {
         val c = client ?: return ""
         val vodId = ids?.firstOrNull()?.trim().orEmpty()
         if (vodId.isEmpty()) return ""
+        val t0 = System.currentTimeMillis()
         val vod = when {
             vodId.startsWith("own:") -> detailOwn(c, vodId)
             vodId.startsWith("share:") -> detailShare(c, vodId)
             else -> null
-        } ?: return ""
+        }
+        Log.i(TAG, "detail id=${vodId.take(40)} ok=${vod != null} in ${System.currentTimeMillis() - t0}ms")
+        if (vod == null) return ""
         return JSONObject().put("list", JSONArray().put(vod)).toString()
     }
 
@@ -127,6 +132,7 @@ class Quark : Spider() {
 
     override fun playerContent(flag: String, id: String, vipFlags: List<String>?): String {
         val c = client ?: return ""
+        Log.i(TAG, "play flag=$flag id=${id.take(40)}")
         val parts = id.split('|')
         if (parts.firstOrNull() != "qko") {
             // 公开分享（qk）的取流必须经宿主 saveToPandaTV 转存为 own: fid，插件不自作主张写网盘。
