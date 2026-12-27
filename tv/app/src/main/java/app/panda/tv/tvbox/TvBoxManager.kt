@@ -8,6 +8,10 @@ import app.panda.tv.model.Json
 import app.panda.tv.model.MediaItem
 import app.panda.tv.net.PublicNetwork
 import app.panda.tv.playback.RemoteManifest
+import app.panda.tv.shortline.ShortLineConfigStore
+import app.panda.tv.shortline.ShortLineKey
+import app.panda.tv.shortline.ShortLineRuntime
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -275,8 +279,35 @@ class TvBoxManager(
     override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? =
         runtime.detail(site, vodId)
 
-    override fun play(site: TvBoxSite, flag: String, id: String): TvBoxPlayResult =
-        runtime.play(site, flag, id)
+    override fun play(site: TvBoxSite, flag: String, id: String): TvBoxPlayResult {
+        // 短剧技术预览线路（§4.12）：shortline:* 前置分流到互备链取流，其余仍走原 TvBox 运行时。
+        if (site.key.startsWith(ShortLineKey.PREFIX)) return shortLinePlay(site.key, id)
+        return runtime.play(site, flag, id)
+    }
+
+    // ------------------------------------------------------------------ 短剧技术预览线路（S4 线路框架）
+
+    private val shortLinePrefs by lazy { appContext.getSharedPreferences("shortline", Context.MODE_PRIVATE) }
+    private val shortLineRuntime by lazy {
+        ShortLineRuntime(ShortLineConfigStore(shortLinePrefs), shortLinePrefs)
+    }
+
+    fun shortLine(): ShortLineRuntime = shortLineRuntime
+
+    private fun shortLinePlay(sourceKey: String, rawId: String): TvBoxPlayResult {
+        val origin = ShortLineKey.fromSourceKey(sourceKey) ?: error("未知的短剧线路")
+        val t0 = System.currentTimeMillis()
+        val (play, used) = runBlocking(Dispatchers.IO) { shortLineRuntime.play(rawId) }
+        Log.i(TAG, "[shortline] play bridge origin=${origin.key} used=${used.key} durationMs=${System.currentTimeMillis() - t0}")
+        val format = play.format.ifBlank { if (play.url.contains(".m3u8", true)) "hls" else "mp4" }
+        return TvBoxPlayResult(url = play.url, headers = play.headers, format = format)
+    }
+
+    private fun builtinShortLineConfig(): TvBoxConfig? {
+        val sites = runCatching { shortLineRuntime.sites() }.getOrDefault(emptyList())
+        if (sites.isEmpty()) return null
+        return TvBoxConfig(sourceUrl = "builtin:shortline", pluginScope = "builtin:shortline", sites = sites)
+    }
 
     // ------------------------------------------------------------------ 夸克转存 / 快路径（S1）
 
@@ -835,7 +866,7 @@ class TvBoxManager(
         }
         return synchronized(configurationLock) {
             if (routeStore.get() != state) return@synchronized null
-            runtime.activateConfigs(loaded + builtinQuarkConfig())
+            runtime.activateConfigs(loaded + builtinQuarkConfig() + listOfNotNull(builtinShortLineConfig()))
             runtime.currentConfig()
         }
     }
