@@ -2358,6 +2358,11 @@ class PlaybackService(
         val cfg = suggestionConfig ?: resolver.loadActiveConfig() ?: throw IllegalStateException(Copy.Extra.UNAVAILABLE)
         val loggedInDrives = resolver.configuredCloudProviders()
         val customOrder = order?.filterNotNull().orEmpty()
+        // 手动源（内置夸克网盘）单次搜索可能扫盘或只读探测公开分享：超时与插件侧 30s 对齐，其余源保持 9s。
+        val callTimeoutMs = if (from != null && resolver.isManualOnlySource(from)) MANUAL_SOURCE_SEARCH_TIMEOUT_MS else catalogueTimeoutMs
+        // 手动源（内置夸克网盘）的命中由插件按标题搜索得出，网盘目录名常带演员 / 年份前缀（如「沈腾2023满江红（2023）」），
+        // 不再用通用松匹配二次过滤，避免把已命中的候选静默丢弃；自动源保持原过滤规则。
+        val trustPluginHits = from != null && resolver.isManualOnlySource(from)
         val now = catalogueClock()
         fun prioritizeSites(list: List<TvBoxSite>): List<TvBoxSite> = synchronized(lock) {
             val (notCooled, cooled) = list.partition { (failures["tvbox:${it.key}"]?.until ?: 0L) <= now }
@@ -2420,7 +2425,7 @@ class PlaybackService(
                 if (permitReleased.compareAndSet(false, true)) customSearchLimiter.release()
             }
             val asked = catalogueClock()
-            val deadline = asked + catalogueTimeoutMs.toLong()
+            val deadline = asked + callTimeoutMs.toLong()
 
             suspend fun <T> runCustomCall(remainingMs: Long, block: () -> T): T {
                 if (remainingMs <= 0L) throw IllegalStateException("片源响应超时")
@@ -2469,7 +2474,7 @@ class PlaybackService(
                     val list = runCustomCall(remainingForSearch) { resolver.search(site, term, quick = true) }
                     synchronized(lock) { successes++ }
                     val matching = list.asSequence()
-                        .filter { PlaybackMatchers.matchTvBoxTitleLoose(item, toRawVod(it), hints) != null }
+                        .filter { trustPluginHits || PlaybackMatchers.matchTvBoxTitleLoose(item, toRawVod(it), hints) != null }
                         .take(3)
                         .toList()
                     for (vod in matching) {
@@ -2486,7 +2491,10 @@ class PlaybackService(
                             area = detailed.area.ifBlank { vod.area },
                         )
                         val raw = toRawVod(fullVod)
-                        val match = PlaybackMatchers.matchTvBoxTitleLoose(item, raw, hints) ?: continue
+                        val match = (
+                            PlaybackMatchers.matchTvBoxTitleLoose(item, raw, hints)
+                                ?: if (trustPluginHits) RecordMatch(weak = true) else null
+                            ) ?: continue
                         val range = match.range
                         val cloudOnly = isCloudDriveTvBoxSite(site)
                         val parsedLines = if (site.vodOnly && (site.type == 0 || site.type == 1)) {
@@ -2861,6 +2869,7 @@ class PlaybackService(
 
     companion object {
         private const val SUGGESTION_LIMIT = 5
+        private const val MANUAL_SOURCE_SEARCH_TIMEOUT_MS = 30_000
         private const val REACH_MS = 10_000L
         private const val TVBOX_REACH_MS = 30_000L
         private const val FIRST_SEGMENT_MS = 25_000L
