@@ -26,6 +26,9 @@ interface CustomRouteResolver {
     fun usesBuiltInRoutes(): Boolean = !hasActiveRoute()
     fun enabledRouteOrder(): List<String?>? = null
     fun configuredCloudProviders(): Set<CloudDriveProvider> = emptySet()
+    /** 仅手动可选的源（如内置夸克网盘）：不进自动选源，只在线路面板手选后按 `from` 放行。 */
+    fun manualOnlySources(): List<Pair<String, String>> = emptyList()
+    fun isManualOnlySource(key: String): Boolean = manualOnlySources().any { it.first == key }
     suspend fun loadActiveConfig(): TvBoxConfig?
     fun search(site: TvBoxSite, keyword: String, quick: Boolean = true): List<TvBoxVod>
     fun detail(site: TvBoxSite, vodId: String): TvBoxVod?
@@ -233,6 +236,32 @@ class TvBoxManager(
     override fun enabledRouteOrder(): List<String?> = routeStore.get().enabledRouteOrder
 
     override fun configuredCloudProviders(): Set<CloudDriveProvider> = cloudStore.all().keys
+
+    override fun manualOnlySources(): List<Pair<String, String>> =
+        if (cloudStore.get(CloudDriveProvider.QUARK) != null) {
+            listOf("tvbox:$BUILTIN_QUARK_SITE_KEY" to "夸克网盘")
+        } else emptyList()
+
+    override fun isManualOnlySource(key: String): Boolean =
+        key == "tvbox:$BUILTIN_QUARK_SITE_KEY" || key.startsWith("tvbox:$BUILTIN_QUARK_SITE_KEY/")
+
+    /** 内置夸克网盘源：自研插件 csp_Quark（asset 内置 JAR），不走 facat.json / routeStore。 */
+    private fun builtinQuarkConfig(): TvBoxConfig = TvBoxConfig(
+        sourceUrl = BUILTIN_QUARK_SCOPE,
+        pluginScope = BUILTIN_QUARK_SCOPE,
+        sites = listOf(
+            TvBoxSite(
+                key = BUILTIN_QUARK_SITE_KEY,
+                name = "夸克网盘",
+                type = 3,
+                api = "csp_Quark",
+                jar = BUILTIN_QUARK_JAR,
+                searchable = true,
+                crawlerKey = BUILTIN_QUARK_SITE_KEY,
+                manualOnly = true,
+            ),
+        ),
+    )
 
     override suspend fun loadActiveConfig(): TvBoxConfig? = loadActiveConfig(forceReload = false)
 
@@ -718,7 +747,7 @@ class TvBoxManager(
         }
         return synchronized(configurationLock) {
             if (routeStore.get() != state) return@synchronized null
-            runtime.activateConfigs(loaded)
+            runtime.activateConfigs(loaded + builtinQuarkConfig())
             runtime.currentConfig()
         }
     }

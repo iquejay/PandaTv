@@ -127,6 +127,38 @@ class SpiderJarTrustTest {
         assertEquals("{}", unrelated.readText())
     }
 
+    @Test
+    fun `builtin asset jar is trusted with cloud sharing without touching approvals`() {
+        val jar = jarBytes("builtin-quark")
+        val approvals = File(temp.root, "trust.json")
+        val cache = File(temp.root, "jars")
+        val assetSpec = SpiderJarSpec("asset://quark-spider.jar", "")
+        val trust = SpiderJarTrust(approvals, cache, assetReader = { name ->
+            if (name == "quark-spider.jar") jar else error("unexpected asset $name")
+        }) { error("builtin asset must not be downloaded") }
+
+        val approval = trust.current(BUILTIN_QUARK_SCOPE, assetSpec)
+        assertNotNull(approval)
+        assertEquals(hash(jar), approval!!.sha256)
+        assertTrue(approval.shareCloud)
+        assertFalse("asset approval must not be written to the third-party approvals file", approvals.exists())
+
+        val authorized = trust.authorizedJar(BUILTIN_QUARK_SCOPE, assetSpec)
+        assertArrayEquals(jar, authorized.file.readBytes())
+        assertEquals(approval, authorized.approval)
+        assertTrue(authorized.file.isFile)
+
+        // 第三方 URL 插件仍走审批流，不因内置信任而放宽。
+        assertThrows(java.io.IOException::class.java) { trust.authorizedJar("tv-route", spec) }
+    }
+
+    @Test
+    fun `builtin asset jar is unavailable without an asset reader`() {
+        val trust = SpiderJarTrust(File(temp.root, "trust.json"), File(temp.root, "jars")) { jarBytes("remote") }
+        val assetSpec = SpiderJarSpec(BUILTIN_QUARK_JAR, "")
+        assertThrows(IllegalStateException::class.java) { trust.authorizedJar(BUILTIN_QUARK_SCOPE, assetSpec) }
+    }
+
     private fun jarBytes(text: String, entry: String = "classes.dex") = ByteArrayOutputStream().apply {
         ZipOutputStream(this).use {
             it.putNextEntry(ZipEntry(entry))

@@ -47,7 +47,12 @@ internal class TvBoxSpiderRuntime(
     private data class PluginKey(val scope: String, val spec: SpiderJarSpec)
     private val loaders = LinkedHashMap<PluginKey, LoadedJar>()
     private val spiders = ConcurrentHashMap<String, Spider>()
-    private val trust = SpiderJarTrust(File(jarCacheDir.parentFile, "tvbox-spider-trust.json"), jarCacheDir, ::downloadJar)
+    private val trust = SpiderJarTrust(
+        File(jarCacheDir.parentFile, "tvbox-spider-trust.json"),
+        jarCacheDir,
+        { name -> appContext.assets.open(name).use { it.readBytes() } },
+        ::downloadJar,
+    )
     private val searchClient = client.newBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(9, TimeUnit.SECONDS)
@@ -438,12 +443,19 @@ internal class TvBoxSpiderRuntime(
         }
     }
 
+    /** 插件调用超时：内置夸克源 search/detail/play 统一 30s，其余源维持 9s / 25s（§3.2）。 */
+    private fun pluginCallTimeoutMs(site: TvBoxSite, kind: String): Long = when {
+        site.key == BUILTIN_QUARK_SITE_KEY -> QUARK_PLUGIN_TIMEOUT_MS
+        kind == "play" -> PLAY_PLUGIN_TIMEOUT_MS
+        else -> SEARCH_PLUGIN_TIMEOUT_MS
+    }
+
     fun search(site: TvBoxSite, keyword: String, quick: Boolean = true): List<TvBoxVod> {
         if (site.isUnsupportedScriptSite()) throw IOException("不支持的 TVBox 脚本地址")
         if (!site.searchable) return emptyList()
         if (site.isJavaScript()) return parseVodListPayload(js(site, mapOf("action" to "search", "keyword" to keyword, "quick" to quick, "page" to "1")), site.key)
         if (site.type == 3 && plugins != null) {
-            return plugins.call("search", listOf(site.key, keyword, quick.toString()), Array<TvBoxVod>::class.java, approvedPlugin(site), SEARCH_PLUGIN_TIMEOUT_MS)
+            return plugins.call("search", listOf(site.key, keyword, quick.toString()), Array<TvBoxVod>::class.java, approvedPlugin(site), pluginCallTimeoutMs(site, "search"))
                 ?.toList().orEmpty()
         }
         return when (site.type) {
@@ -470,7 +482,7 @@ internal class TvBoxSpiderRuntime(
         if (site.isUnsupportedScriptSite()) throw IOException("不支持的 TVBox 脚本地址")
         if (site.isJavaScript()) return parseVodListPayload(js(site, mapOf("action" to "detail", "id" to vodId)), site.key).firstOrNull()
         if (site.type == 3 && plugins != null) {
-            return plugins.call("detail", listOf(site.key, vodId), TvBoxVod::class.java, approvedPlugin(site), SEARCH_PLUGIN_TIMEOUT_MS)
+            return plugins.call("detail", listOf(site.key, vodId), TvBoxVod::class.java, approvedPlugin(site), pluginCallTimeoutMs(site, "detail"))
         }
         val parsed = when (site.type) {
             3 -> {
@@ -507,7 +519,7 @@ internal class TvBoxSpiderRuntime(
         }
         if (site.type == 3 && plugins != null) {
             val plugin = approvedPlugin(site)
-            val result = checkNotNull(plugins.call("play", listOf(site.key, flag, id), TvBoxPlayResult::class.java, plugin, PLAY_PLUGIN_TIMEOUT_MS))
+            val result = checkNotNull(plugins.call("play", listOf(site.key, flag, id), TvBoxPlayResult::class.java, plugin, pluginCallTimeoutMs(site, "play")))
             plugins.rememberProxy(result.url, plugin)
             return completePlay(result, configFor(site))
         }
@@ -841,6 +853,7 @@ internal class TvBoxSpiderRuntime(
         private const val TAG = "PandaTvBox"
         private const val SEARCH_PLUGIN_TIMEOUT_MS = 9_000L
         private const val PLAY_PLUGIN_TIMEOUT_MS = 25_000L
+        private const val QUARK_PLUGIN_TIMEOUT_MS = 30_000L
         internal const val PROXY_SCOPE_PARAM = "panda_scope"
         internal const val PROXY_JAR_PARAM = "panda_jar"
 

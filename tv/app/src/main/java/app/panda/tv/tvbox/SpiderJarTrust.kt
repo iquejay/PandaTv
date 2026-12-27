@@ -29,6 +29,8 @@ class SpiderJarReview internal constructor(
 internal class SpiderJarTrust(
     private val approvalsFile: File,
     private val jarDir: File,
+    /** 读取随 App 内置的插件（`asset://<name>`）；内置插件视同已批准且共享云盘凭证。 */
+    private val assetReader: ((String) -> ByteArray)? = null,
     private val download: (String) -> ByteArray,
 ) {
     data class Approval(val sha256: String, val shareCloud: Boolean)
@@ -36,10 +38,29 @@ internal class SpiderJarTrust(
 
     private val lock = Any()
     private var approvals: Map<String, Approval> = readApprovals()
+    private val assetJars = ConcurrentHashMap<String, Pair<String, ByteArray>>()
 
     fun reload() = synchronized(lock) { approvals = readApprovals() }
 
-    fun current(route: String, spec: SpiderJarSpec): Approval? = synchronized(lock) {
+    private fun assetName(spec: SpiderJarSpec): String? =
+        spec.url.takeIf { it.startsWith(ASSET_PREFIX, ignoreCase = true) }
+            ?.substring(ASSET_PREFIX.length)?.substringBefore('?')?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun assetPayload(name: String): Pair<String, ByteArray> {
+        val reader = checkNotNull(assetReader) { "内置 TVBox 插件不可用" }
+        return assetJars.getOrPut(name) {
+            val payload = reader(name)
+            require(payload.size in 1..MAX_JAR_BYTES) { "内置插件大小无效" }
+            digest(payload) to payload
+        }
+    }
+
+    private fun assetApproval(spec: SpiderJarSpec): Approval? {
+        val name = assetName(spec) ?: return null
+        return Approval(assetPayload(name).first, shareCloud = true)
+    }
+
+    fun current(route: String, spec: SpiderJarSpec): Approval? = assetApproval(spec) ?: synchronized(lock) {
         approvals = readApprovals()
         approvals[key(route, spec)]
     }
@@ -67,6 +88,11 @@ internal class SpiderJarTrust(
     }
 
     fun authorizedJar(route: String, spec: SpiderJarSpec): AuthorizedJar {
+        assetApproval(spec)?.let { approval ->
+            val jar = jarFile(approval.sha256)
+            if (!isVerified(jar, approval.sha256)) cacheJar(approval.sha256, assetPayload(checkNotNull(assetName(spec))).second)
+            return AuthorizedJar(jar, approval)
+        }
         val approval = current(route, spec) ?: throw IOException("请在线路页确认 TVBox 插件")
         val jar = jarFile(approval.sha256)
         if (!isVerified(jar, approval.sha256)) {
@@ -157,6 +183,7 @@ internal class SpiderJarTrust(
     }
 
     companion object {
+        const val ASSET_PREFIX = "asset://"
         private val fileLocks = ConcurrentHashMap<String, Any>()
         const val MAX_JAR_BYTES = 48 * 1024 * 1024
         private val MD5 = Regex("[a-f0-9]{32}")
