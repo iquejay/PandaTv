@@ -65,6 +65,7 @@ tv/.gradle/
 tv/.kotlin/
 tv/build/
 tv/app/build/
+tv/quark-spider/build/
 tv/.keystore/
 
 # Android Phone / Tablet
