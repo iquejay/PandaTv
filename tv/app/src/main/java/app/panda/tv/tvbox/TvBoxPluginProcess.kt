@@ -99,7 +99,7 @@ internal class TvBoxPluginProcess(private val context: Context, private val chan
             gson.fromJson(PublicNetwork.readLimited(input, -1, MAX_RESULT).toString(Charsets.UTF_8), resultType)
         }
         return try { read() } catch (error: PluginProcessExited) {
-            if (operation == "action" || operation == "cloud") throw error
+            if (operation == "action" || operation == "cloud" || operation == "quarkWrite") throw error
             read()
         }
     }
@@ -375,6 +375,7 @@ class TvBoxPluginService : Service() {
             "play" -> runtime.play(site, args[1], args[2])
             "parse" -> runtime.parse(site, args[1], args[2], args[3].toInt())
             "action" -> runtime.action(site, args[1])
+            "quarkWrite" -> runtime.quarkWrite(site, args[1])
             else -> throw IOException("不支持的 TVBox 插件操作")
         }
     }

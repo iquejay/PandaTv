@@ -3,7 +3,9 @@ package app.panda.tv.tvbox
 import android.content.Context
 import android.os.Environment
 import android.util.Log
+import app.panda.tv.model.Base64Codec
 import app.panda.tv.model.Json
+import app.panda.tv.model.MediaItem
 import app.panda.tv.net.PublicNetwork
 import app.panda.tv.playback.RemoteManifest
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +35,8 @@ interface CustomRouteResolver {
     fun search(site: TvBoxSite, keyword: String, quick: Boolean = true): List<TvBoxVod>
     fun detail(site: TvBoxSite, vodId: String): TvBoxVod?
     fun play(site: TvBoxSite, flag: String, id: String): TvBoxPlayResult
+    /** 夸克快路径（§3.5）：按转存记录 / 剧情目录名直接给出 `own:` vod；未命中返回 null（调用方回退插件搜索）。 */
+    suspend fun quarkSavedVod(item: MediaItem): TvBoxVod? = null
 }
 
 /**
@@ -273,6 +277,90 @@ class TvBoxManager(
 
     override fun play(site: TvBoxSite, flag: String, id: String): TvBoxPlayResult =
         runtime.play(site, flag, id)
+
+    // ------------------------------------------------------------------ 夸克转存 / 快路径（S1）
+
+    private val quarkTransferStore = QuarkTransferStore(File(baseDir, "quark-transfers.json"))
+
+    private fun builtinQuarkSite(): TvBoxSite =
+        runtime.currentConfig()?.sites?.firstOrNull { it.key == BUILTIN_QUARK_SITE_KEY }
+            ?: builtinQuarkConfig().sites.first()
+
+    private suspend fun quarkAction(payload: String): Map<String, Any?> = withContext(Dispatchers.IO) {
+        val raw = runtime.quarkWrite(builtinQuarkSite(), payload)
+        val obj = runCatching { Json.parseObject(raw) }.getOrNull() ?: error("夸克网盘插件无响应")
+        if (obj["ok"] != true) error(Json.text(obj["error"]) ?: "夸克网盘操作失败")
+        obj
+    }
+
+    private val quarkDirOps = object : QuarkDirOps {
+        override suspend fun list(fid: String): List<QuarkDirEntry>? = runCatching {
+            val out = quarkAction(Json.stringify(mapOf("op" to "list", "fid" to fid)))
+            Json.list(out["files"]).mapNotNull { raw ->
+                val row = Json.row(raw)
+                val id = Json.text(row["fid"]) ?: return@mapNotNull null
+                val name = Json.text(row["name"]) ?: return@mapNotNull null
+                QuarkDirEntry(id, name, row["dir"] == true, (row["size"] as? Number)?.toLong() ?: 0L)
+            }
+        }.getOrNull()
+
+        override suspend fun ensureDir(parentFid: String, name: String): String? = runCatching {
+            val out = quarkAction(Json.stringify(mapOf("op" to "ensureDir", "parent" to parentFid, "name" to name)))
+            Json.text(out["fid"])
+        }.getOrNull()
+    }
+
+    override suspend fun quarkSavedVod(item: MediaItem): TvBoxVod? {
+        if (cloudStore.get(CloudDriveProvider.QUARK) == null) return null
+        val saved = withContext(Dispatchers.IO) {
+            runCatching { QuarkOwnLookup.find(quarkDirOps, quarkTransferStore, item.id, item.title) }.getOrNull()
+        } ?: return null
+        val token = Base64Codec.encodeUrl(saved.name.toByteArray(Charsets.UTF_8))
+        Log.i(TAG, "[quark] saved-vod fast-path item=${item.id} fid=${saved.fid} folder=${saved.isFolder} name=${saved.name.take(30)}")
+        return TvBoxVod(
+            id = "own:${saved.fid}|$token|${if (saved.isFolder) "1" else "0"}",
+            name = saved.name,
+            typeName = "夸克网盘",
+            siteKey = BUILTIN_QUARK_SITE_KEY,
+        )
+    }
+
+    /**
+     * 宿主唯一转存入口 `saveToPandaTV`（§3.4）：算分类 → 建目录 → 插件 `saveShare(toPdirFid)` → 写转存记录。
+     * 分类由宿主 `QuarkSaveLayout` 决定，插件只执行转存。
+     */
+    suspend fun saveQuarkShare(shareId: String, pwd: String, title: String, item: MediaItem? = null): QuarkTransferStore.Record =
+        withContext(Dispatchers.IO) {
+            val target = if (item != null) QuarkSaveLayout.resolveTarget(quarkDirOps, item)
+            else QuarkSaveLayout.resolveTargetForTitle(quarkDirOps, title)
+            val out = quarkAction(
+                Json.stringify(
+                    mapOf(
+                        "op" to "saveShare",
+                        "shareId" to shareId,
+                        "pwd" to pwd,
+                        "toPdirFid" to target.dirFid,
+                    ),
+                ),
+            )
+            val fids = Json.list(out["fids"]).mapNotNull { Json.text(it) }
+            val top = fids.firstOrNull() ?: error("转存后未返回文件")
+            val children = quarkDirOps.list(top)
+            val isDir = fids.size > 1 || !children.isNullOrEmpty()
+            val record = QuarkTransferStore.Record(
+                itemId = item?.id ?: "share:$shareId",
+                itemTitle = item?.title ?: title,
+                savedName = title,
+                topFid = top,
+                isDir = isDir,
+                hitId = shareId,
+                hitTitle = title,
+                savedAt = System.currentTimeMillis(),
+            )
+            quarkTransferStore.put(record)
+            Log.i(TAG, "[quark] saveToPandaTV share=$shareId target=${target.label} top=$top dir=$isDir")
+            record
+        }
 
     fun startPairing(provider: CloudDriveProvider? = null) = lanServer.startPairing(provider)
 

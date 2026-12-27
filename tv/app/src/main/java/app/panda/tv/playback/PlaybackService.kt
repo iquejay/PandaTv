@@ -19,6 +19,7 @@ import app.panda.tv.tvbox.BUILTIN_DRPY_ID
 import app.panda.tv.tvbox.BUNDLED_DRPY_JS_API
 import app.panda.tv.tvbox.CloudDriveProvider
 import app.panda.tv.tvbox.CustomRouteResolver
+import app.panda.tv.tvbox.BUILTIN_QUARK_SITE_KEY
 import app.panda.tv.tvbox.TvBoxConfig
 import app.panda.tv.tvbox.TvBoxSite
 import app.panda.tv.tvbox.TvBoxSpiderRuntime
@@ -2471,7 +2472,12 @@ class PlaybackService(
                     if (suggestionConfig != null && termIndex > 0) break
                     val remainingForSearch = deadline - catalogueClock()
                     if (termIndex > 0 && remainingForSearch < 1_000L) break@searchLoop
-                    val list = runCustomCall(remainingForSearch) { resolver.search(site, term, quick = true) }
+                    // 夸克快路径（§3.5）：转存记录 / 剧名直定位 own: 目录，命中则不再全盘扫盘。
+                    val savedVod = if (site.key == BUILTIN_QUARK_SITE_KEY && termIndex == 0) {
+                        runCatching { resolver.quarkSavedVod(item) }.getOrNull()
+                    } else null
+                    val list = if (savedVod != null) listOf(savedVod)
+                    else runCustomCall(remainingForSearch) { resolver.search(site, term, quick = true) }
                     synchronized(lock) { successes++ }
                     val matching = list.asSequence()
                         .filter { trustPluginHits || PlaybackMatchers.matchTvBoxTitleLoose(item, toRawVod(it), hints) != null }

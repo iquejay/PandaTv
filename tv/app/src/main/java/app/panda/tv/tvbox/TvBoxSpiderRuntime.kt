@@ -587,6 +587,14 @@ internal class TvBoxSpiderRuntime(
         return spider.action(actionStr).orEmpty()
     }
 
+    /** 内置夸克插件写操作（list / ensureDir / saveShare）：JSON 单参走插件 action 通道，超时放宽到 [timeoutMs]。 */
+    fun quarkWrite(site: TvBoxSite, payload: String, timeoutMs: Long = 45_000L): String {
+        if (site.type != 3) return ""
+        if (site.isUnsupportedScriptSite() || site.isJavaScript()) throw IOException("不支持的 TVBox 脚本操作")
+        if (plugins != null) return plugins.call("quarkWrite", listOf(site.key, payload), String::class.java, approvedPlugin(site), timeoutMs).orEmpty()
+        return resolveSpider(site).action(payload).orEmpty()
+    }
+
     /**
      * Bridges local HTTP `/proxy?...` requests directly into loaded CatVod DEX spiders.
      * Supports both standard `Proxy.proxy(Map)` and WexGuard `Init.proxyInvoke(Map)`.

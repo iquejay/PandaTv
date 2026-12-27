@@ -153,6 +153,58 @@ class Quark : Spider() {
             .toString()
     }
 
+    /**
+     * 宿主经插件 action 通道调用的写操作（JSON 单参）：
+     * - `{"op":"list","fid":"0"}` → `{"ok":true,"files":[{"fid","name","dir","size"}]}`
+     * - `{"op":"ensureDir","parent":"0","name":"电影"}` → `{"ok":true,"fid":"..."}`
+     * - `{"op":"saveShare","shareId":"...","pwd":"","toPdirFid":"..."}` → `{"ok":true,"fids":[...]}`
+     * 转存分类与目录布局完全由宿主决定，插件只执行。
+     */
+    override fun action(actionStr: String): String {
+        val c = client ?: return JSONObject().put("ok", false).put("error", "插件未初始化").toString()
+        val req = runCatching { JSONObject(actionStr) }.getOrElse {
+            return JSONObject().put("ok", false).put("error", "参数格式错误").toString()
+        }
+        val op = req.optString("op")
+        val t0 = System.currentTimeMillis()
+        return runCatching {
+            when (op) {
+                "list" -> {
+                    val files = c.listOwnEntries(req.optString("fid", "0").ifBlank { "0" })
+                    val arr = JSONArray()
+                    for (f in files) {
+                        arr.put(
+                            JSONObject()
+                                .put("fid", f.fid)
+                                .put("name", f.name)
+                                .put("dir", f.dir)
+                                .put("size", f.size),
+                        )
+                    }
+                    JSONObject().put("ok", true).put("files", arr)
+                }
+                "ensureDir" -> {
+                    val fid = c.ensureDir(req.optString("parent", "0").ifBlank { "0" }, req.optString("name"))
+                    JSONObject().put("ok", true).put("fid", fid)
+                }
+                "saveShare" -> {
+                    val fids = c.saveShare(req.optString("shareId"), req.optString("pwd"), req.optString("toPdirFid", "0").ifBlank { "0" })
+                    JSONObject().put("ok", true).put("fids", JSONArray(fids))
+                }
+                else -> return JSONObject().put("ok", false).put("error", "不支持的操作").toString()
+            }
+        }.fold(
+            onSuccess = { out ->
+                Log.i(TAG, "action op=$op ok=true in ${System.currentTimeMillis() - t0}ms")
+                out.toString()
+            },
+            onFailure = { t ->
+                Log.w(TAG, "action op=$op ok=false: ${t.message}")
+                JSONObject().put("ok", false).put("error", t.message ?: "操作失败").toString()
+            },
+        )
+    }
+
     private fun label(raw: String, index: Int): String =
         raw.replace('$', ' ').replace('#', ' ').replace("^", " ").trim().ifEmpty { "第${index + 1}集" }
 

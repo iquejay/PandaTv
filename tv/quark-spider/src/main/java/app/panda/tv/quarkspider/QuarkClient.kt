@@ -414,6 +414,97 @@ internal class QuarkClient(private val context: Context) {
         return SharePreview(session.pwdId, session.passcode, fallbackTitle, episodes)
     }
 
+    // ---------------------------------------------------------------- 转存 / 目录写操作（仅由宿主经插件 action 调用）
+
+    /** 列自己的网盘目录（宿主 QuarkSaveLayout / QuarkOwnLookup 用）；失败抛错。 */
+    fun listOwnEntries(pdirFid: String): List<ShareFile> = listOwn(pdirFid) ?: error("读取网盘目录失败")
+
+    /** 在自己的网盘目录下确保子目录存在（按名查重，没有则创建），返回目录 fid。 */
+    fun ensureDir(parentFid: String, name: String): String {
+        val clean = name.trim()
+        check(clean.isNotEmpty()) { "目录名不能为空" }
+        listOwn(parentFid)?.firstOrNull { it.dir && it.name.trim() == clean }?.let { return it.fid }
+        val cookie = cookie()
+        val body = JSONObject()
+            .put("pdir_fid", parentFid)
+            .put("file_name", clean)
+            .put("dir_path", "")
+            .put("dir_init_lock", false)
+            .toString()
+        val root = JSONObject(postRaw(withDt("$BASE/file"), exactJson(body), mapOf(
+            "Cookie" to cookie,
+            "Referer" to "https://pan.quark.cn/",
+            "Origin" to "https://pan.quark.cn",
+            "User-Agent" to UA_BROWSER,
+            "Content-Type" to "application/json",
+        )))
+        check(root.optInt("status") == 200) { root.optString("message").ifBlank { "创建目录失败" } }
+        val fid = root.optJSONObject("data")?.optString("fid").orEmpty()
+        check(fid.isNotEmpty()) { "创建目录未返回目录号" }
+        return fid
+    }
+
+    /**
+     * 把公开分享顶层全部文件转存到指定目录 [toPdirFid]（宿主 `saveToPandaTV` 传已算好的分类目录 fid）。
+     * 返回转存后的顶层 fid 列表（`save_as_top_fids`）。
+     */
+    fun saveShare(shareId: String, pwd: String, toPdirFid: String): List<String> {
+        val cookie = cookie()
+        val shareUrl = "https://pan.quark.cn/s/$shareId"
+        val session = shareSession(if (pwd.isBlank()) shareUrl else "$shareUrl?pwd=${enc(pwd)}")
+        val detailUrl = "$BASE/share/sharepage/detail?pwd_id=${enc(session.pwdId)}&stoken=${enc(session.stoken)}" +
+            "&pdir_fid=0&force=0&_page=1&_size=100&_fetch_total=1&_sort=file_type:asc,updated_at:desc"
+        val detailRoot = JSONObject(getJson(detailUrl, session.shareUrl))
+        check(detailRoot.optInt("status") == 200) { detailRoot.optString("message").ifBlank { "读取分享目录失败" } }
+        val files = detailRoot.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
+        val fids = ArrayList<String>()
+        val tokens = ArrayList<String>()
+        for (i in 0 until files.length()) {
+            val f = files.optJSONObject(i) ?: continue
+            val fid = f.optString("fid").trim()
+            val token = f.optString("share_fid_token").trim()
+            if (fid.isEmpty() || token.isEmpty()) continue
+            fids.add(fid)
+            tokens.add(token)
+        }
+        check(fids.isNotEmpty() && fids.size == tokens.size) { "分享文件信息不完整" }
+        val saveBody = JSONObject()
+            .put("fid_list", JSONArray(fids))
+            .put("fid_token_list", JSONArray(tokens))
+            .put("to_pdir_fid", toPdirFid)
+            .put("pwd_id", session.pwdId)
+            .put("stoken", session.stoken)
+            .put("pdir_fid", "0")
+            .put("scene", "link")
+            .toString()
+        val saveRoot = JSONObject(postRaw(withDt("$BASE/share/sharepage/save"), exactJson(saveBody), mapOf(
+            "Cookie" to cookie,
+            "Referer" to session.shareUrl,
+            "Origin" to "https://pan.quark.cn",
+            "User-Agent" to UA_BROWSER,
+            "Content-Type" to "application/json",
+        )))
+        check(saveRoot.optInt("status") == 200) { saveRoot.optString("message").ifBlank { "提交转存失败" } }
+        val taskId = saveRoot.optJSONObject("data")?.optString("task_id").orEmpty()
+        if (taskId.isEmpty()) return emptyList()
+        val deadline = System.currentTimeMillis() + 30_000L
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(600)
+            val task = JSONObject(getJson(withDt("$BASE/task?task_id=$taskId"), "https://pan.quark.cn/"))
+            val data = task.optJSONObject("data") ?: continue
+            if (data.optInt("status") == 2) {
+                val out = LinkedHashSet<String>()
+                val saveAs = data.optJSONObject("save_as")
+                for (arr in listOf(saveAs?.optJSONArray("save_as_top_fids"), data.optJSONArray("save_as_top_fids"))) {
+                    if (arr == null) continue
+                    for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotEmpty() }?.let(out::add)
+                }
+                return out.toList()
+            }
+        }
+        error("转存任务超时，请稍后在网盘里查看")
+    }
+
     class EpisodeRef(
         val shareUrl: String,
         val pwdId: String,
