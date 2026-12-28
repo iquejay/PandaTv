@@ -196,6 +196,8 @@ class MainActivity : Activity(), Navigator {
                     }
                 }
                 key == "searchResults" -> pushScreen(SearchResultsScreen(this, this, route.getString("query") ?: break, route))
+                key == "shareResults" -> pushScreen(ShareResultsScreen(this, this, route.getString("query") ?: break, route))
+                key == "myquark" -> pushScreen(MyQuarkScreen(this, this))
                 key == "settings" -> openSettings()
                 key == "about" -> openAboutDocument(AboutDocument.entries.firstOrNull { it.name == route.getString("document") } ?: break)
                 key == "tvbox" -> openTvBoxConfig()
@@ -419,9 +421,17 @@ class MainActivity : Activity(), Navigator {
         val settingsBtn = Theme.pillButton(this, Copy.Nav.SETTINGS, icon = TvIcon.SETTINGS, padH = launcherPad, padV = 7, sp = 14f, quiet = true).apply {
             setOnClickListener { openSettings() }
         }
+        val myQuarkBtn = Theme.pillButton(this, "我的夸克", padH = launcherPad, padV = 7, sp = 14f, quiet = true).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = Theme.dp(this@MainActivity, 8)
+            }
+            setOnClickListener { openMyQuark() }
+        }
         bar.addView(searchBtn)
+        bar.addView(myQuarkBtn)
         bar.addView(settingsBtn)
         launchers["search"] = searchBtn
+        launchers["myquark"] = myQuarkBtn
         launchers["settings"] = settingsBtn
         wrap.addView(bar)
         return wrap
@@ -430,6 +440,7 @@ class MainActivity : Activity(), Navigator {
     private fun chromeView(key: String?): View? = when {
         MediaType.fromWire(key) != null -> navPills["channels"]
         key == "tvbox" -> launchers["settings"]
+        key == "myquark" -> launchers["myquark"]
         else -> launchers[key] ?: navPills[key]
     }
 
@@ -587,6 +598,12 @@ class MainActivity : Activity(), Navigator {
         if (app.userStore.recovery().needed) { openRecovery(); return }
         if (stack.lastOrNull() is CloudDriveScreen) return
         pushScreen(CloudDriveScreen(this, this))
+    }
+
+    override fun openMyQuark() {
+        if (app.userStore.recovery().needed) { openRecovery(); return }
+        if (stack.lastOrNull() is MyQuarkScreen) return
+        pushScreen(MyQuarkScreen(this, this))
     }
 
     override fun openDetail(id: String) {

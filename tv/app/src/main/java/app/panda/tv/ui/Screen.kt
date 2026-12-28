@@ -26,6 +26,7 @@ interface Navigator {
     fun openAboutDocument(document: AboutDocument)
     fun openTvBoxConfig()
     fun openCloudDrives()
+    fun openMyQuark()
     fun openDetail(id: String)
     fun openPerson(id: String, nameHint: String? = null, photoHint: String? = null)
     fun openPlayer(id: String, episode: Int? = null, episodeKey: String? = null)

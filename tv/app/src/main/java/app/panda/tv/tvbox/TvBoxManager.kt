@@ -336,9 +336,28 @@ class TvBoxManager(
 
     private val quarkTransferStore = QuarkTransferStore(File(baseDir, "quark-transfers.json"))
 
-    /** 转存记录（只读列表，按转存时间倒序）。 */
+    /** 转存记录（只读列表，按转存时间倒序；不含 ql: 目录播放的定位记录）。 */
     fun transferRecords(): List<QuarkTransferStore.Record> =
-        quarkTransferStore.all().sortedByDescending { it.savedAt }
+        quarkTransferStore.all().filter { it.savedAt > 0L }.sortedByDescending { it.savedAt }
+
+    /**
+     * 目录 / 最近观看里点某个网盘文件时，为 `ql:` 本地条目写入 fid 定位记录（savedAt=0 表示定位而非转存），
+     * 让 `quarkSavedVod` 快路径直接按 fid 取流，不再按剧名兜底搜。
+     */
+    fun rememberQuarkLocal(item: MediaItem, fid: String, isDir: Boolean, name: String) {
+        quarkTransferStore.put(
+            QuarkTransferStore.Record(
+                itemId = item.id,
+                itemTitle = item.title,
+                savedName = name,
+                topFid = fid,
+                isDir = isDir,
+                hitId = null,
+                hitTitle = null,
+                savedAt = 0L,
+            ),
+        )
+    }
 
     fun transferRecord(itemId: String): QuarkTransferStore.Record? = quarkTransferStore.get(itemId)
 

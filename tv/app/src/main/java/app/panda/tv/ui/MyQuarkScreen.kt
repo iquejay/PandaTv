@@ -1,0 +1,561 @@
+package app.panda.tv.ui
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.recyclerview.widget.RecyclerView
+import app.panda.tv.model.Copy
+import app.panda.tv.model.MediaItem
+import app.panda.tv.model.MediaType
+import app.panda.tv.tvbox.CloudDriveProvider
+import app.panda.tv.tvbox.QuarkDirEntry
+import app.panda.tv.tvbox.QuarkNameNormalizer
+import app.panda.tv.tvbox.QuarkSaveLayout
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 「我的夸克」屏（S2 §4.2 C / §4.11.2）：只做文件浏览与转存管理，不构造 Playback。
+ *
+ * - 左栏：最近观看（固定）/ 已转存记录（固定）/ 我的网盘目录树（懒加载，点目录展开 / 进入）。
+ * - 右栏：最近观看＝已看过的网盘视频海报墙；已转存记录＝转存管理列表（菜单键删除记录并删网盘顶层）；
+ *   目录＝面包屑 + 子项列表（目录进入下一级，视频直接按 fid 播放 → 注册 ql: 本地条目 → 统一 openPlayer）。
+ */
+internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
+    override val showTopBar = false
+    override val chromeFocusKey = "myquark"
+    private val m = Theme.metrics(ctx)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val tvBox get() = nav.app.tvBox
+
+    private val root = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Theme.INK_950) }
+    override val view: View get() = root
+
+    private val back = Theme.pillButton(ctx, Copy.Action.BACK, icon = TvIcon.BACK, padH = 13, padV = 7).apply {
+        setOnClickListener { nav.back() }
+    }
+    private val loginBadge = Theme.pillButton(ctx, "", padH = 12, padV = 6, sp = 12.5f, quiet = true).apply {
+        setOnClickListener { nav.openCloudDrives() }
+    }
+    private val leftCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 8), Theme.dp(ctx, 8), Theme.dp(ctx, 20)) }
+    private val leftScroll: ScrollView = Theme.focusScrollView(ctx).apply {
+        isFocusable = false
+        isVerticalScrollBarEnabled = false
+        descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        Theme.configureScrollView(ctx, this)
+        addView(leftCol, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+    private val contentBox = FrameLayout(ctx).apply { clipChildren = true; clipToPadding = true }
+
+    private sealed class ViewKind {
+        object Recent : ViewKind()
+        object Transfers : ViewKind()
+        data class Dir(val fid: String, val path: List<Pair<String, String>>) : ViewKind()
+    }
+
+    private var kind: ViewKind = ViewKind.Recent
+    private val expanded = LinkedHashSet<String>()
+    private val dirCache = HashMap<String, List<QuarkDirEntry>>()
+    private var treeNodes: List<Pair<String, String>> = emptyList() // fid to name, flattened visible tree
+
+    private var loadJob: Job? = null
+    private val recentItems = ArrayList<MediaItem>()
+    private var recentGrid: androidx.leanback.widget.VerticalGridView? = null
+    private var recentAdapter: RecentAdapter? = null
+    private var currentKindButton: View? = null
+    private var destroyed = false
+
+    init {
+        val header = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(m.pageH, m.safeV, m.pageH, Theme.dp(ctx, 12))
+        }
+        header.addView(back)
+        header.addView(Theme.label(ctx, "我的夸克", sp = 22f, color = Theme.PAPER_100, bold = true), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = Theme.dp(ctx, 16)
+        })
+        header.addView(loginBadge)
+        root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val bodyRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        bodyRow.addView(leftScroll, LinearLayout.LayoutParams(Theme.dp(ctx, 330), LinearLayout.LayoutParams.MATCH_PARENT))
+        bodyRow.addView(View(ctx).apply { setBackgroundColor(Theme.LINE_2) }, LinearLayout.LayoutParams(1, LinearLayout.LayoutParams.MATCH_PARENT))
+        bodyRow.addView(contentBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        root.addView(bodyRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        refreshLoginBadge()
+        rebuildTree()
+        renderLeft()
+        showKind(ViewKind.Recent)
+    }
+
+    override fun onShown() {
+        refreshLoginBadge()
+        if (kind is ViewKind.Dir && (kind as ViewKind.Dir).fid == "0") dirCache.clear()
+    }
+
+    override fun saveRoute() = super.saveRoute().apply { putString("page", "myquark") }
+
+    override fun onDestroy() {
+        destroyed = true
+        loadJob?.cancel()
+        scope.cancel()
+    }
+
+    private fun refreshLoginBadge() {
+        val logged = tvBox.cloudStore.get(CloudDriveProvider.QUARK) != null
+        val tv = loginBadge.getChildAt(1) as? TextView ?: loginBadge.getChildAt(0) as? TextView ?: return
+        tv.text = if (logged) "● 夸克已登录" else "○ 夸克未登录 · 去扫码"
+        tv.setTextColor(if (logged) Theme.BAMBOO_300 else Theme.AMBER_400)
+    }
+
+    // ---------------------------------------------------------------- 左栏
+
+    private fun leftRow(text: String, depth: Int, selected: Boolean, trailing: String? = null, onClick: () -> Unit): LinearLayout {
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isClickable = true
+            setPadding(Theme.dp(ctx, 20) + Theme.dp(ctx, depth * 16), Theme.dp(ctx, 10), Theme.dp(ctx, 12), Theme.dp(ctx, 10))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = Theme.dp(ctx, 4)
+            }
+            background = if (selected) Theme.box(Theme.INK_800, Theme.BAMBOO_LINE, radiusDp = 10, ctx = ctx)
+            else Theme.focusBox(ctx, normalBg = Color.TRANSPARENT, focusedBg = Theme.INK_850, normalStroke = 0, radiusDp = 10)
+            addView(Theme.label(ctx, text, sp = 14.5f, color = if (selected) Theme.BAMBOO_300 else Theme.PAPER_100, bold = selected, maxLines = 1),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            if (trailing != null) addView(Theme.label(ctx, trailing, sp = 12f, color = Theme.PAPER_52))
+            setOnClickListener { onClick() }
+        }
+        return row
+    }
+
+    private fun renderLeft() {
+        leftCol.removeAllViews()
+        val records = tvBox.transferRecords()
+        leftCol.addView(leftRow("最近观看", 0, kind is ViewKind.Recent) { showKind(ViewKind.Recent) })
+        leftCol.addView(leftRow("已转存记录", 0, kind is ViewKind.Transfers, trailing = records.size.toString().takeIf { it != "0" }) {
+            showKind(ViewKind.Transfers)
+        })
+        leftCol.addView(Theme.label(ctx, "我的网盘", sp = 12.5f, color = Theme.PAPER_52, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(Theme.dp(ctx, 20), Theme.dp(ctx, 14), 0, Theme.dp(ctx, 6))
+            }
+        })
+        for ((fid, name) in treeNodes) {
+            val depth = if (fid == "0") 0 else 1 + (expandedDepth(fid))
+            val isOpen = fid == "0" || fid in expanded
+            val current = (kind as? ViewKind.Dir)?.fid == fid
+            val arrow = if (fid == "0") "▾ " else if (isOpen) "▾ " else "▸ "
+            leftCol.addView(leftRow("$arrow$name", depth, current) {
+                if (fid != "0" && !isOpen) expandDir(fid) else selectDir(fid, name)
+            })
+        }
+        val kindKey = kind
+        if (kindKey is ViewKind.Dir) {
+            // 选中目录节点本身可能在滚动区外，不强行滚动
+        }
+    }
+
+    private fun expandedDepth(fid: String): Int {
+        // 计算 fid 在 treeNodes 中的树深度：通过父链反推（treeNodes 按先序，父 fid 在缓存中）
+        var d = 0
+        var cur = fid
+        while (true) {
+            val parent = parentOf(cur) ?: break
+            d++
+            cur = parent
+            if (d > 64) break
+        }
+        return d
+    }
+
+    private val parentOfCache = HashMap<String, String>()
+    private fun parentOf(fid: String): String? = parentOfCache[fid]
+
+    /** 按 expanded 展开集合重建可见树（先序遍历）。 */
+    private fun rebuildTree() {
+        val out = ArrayList<Pair<String, String>>()
+        fun walk(fid: String, name: String, depth: Int) {
+            if (depth > 24) return
+            out.add(fid to name)
+            if (fid == "0" || fid in expanded) {
+                for (child in dirCache[fid].orEmpty()) {
+                    if (!child.dir) continue
+                    parentOfCache[child.fid] = fid
+                    walk(child.fid, child.name, depth + 1)
+                }
+            }
+        }
+        walk("0", "全部文件", 0)
+        treeNodes = out
+    }
+
+    private fun expandDir(fid: String) {
+        if (fid in expanded) return
+        expanded.add(fid)
+        if (dirCache.containsKey(fid)) {
+            rebuildTree(); renderLeft(); return
+        }
+        scope.launch {
+            val list = withContext(Dispatchers.IO) { tvBox.quarkList(fid) }
+            if (destroyed) return@launch
+            if (list == null) {
+                expanded.remove(fid)
+                nav.toast("目录读取失败，稍后再试")
+                return@launch
+            }
+            dirCache[fid] = list
+            rebuildTree()
+            renderLeft()
+        }
+    }
+
+    private fun selectDir(fid: String, name: String) {
+        if (fid != "0" && fid !in expanded) {
+            expanded.add(fid)
+            scope.launch {
+                if (!dirCache.containsKey(fid)) {
+                    val list = withContext(Dispatchers.IO) { tvBox.quarkList(fid) }
+                    if (list != null) dirCache[fid] = list
+                }
+                if (destroyed) return@launch
+                rebuildTree()
+                renderLeft()
+            }
+        } else {
+            renderLeft()
+        }
+        val path = buildPath(fid, name)
+        showKind(ViewKind.Dir(fid, path))
+    }
+
+    private fun buildPath(fid: String, name: String): List<Pair<String, String>> {
+        val chain = ArrayList<Pair<String, String>>()
+        var cur: String? = fid
+        var guard = 0
+        while (cur != null && guard++ < 64) {
+            val n = treeNodes.firstOrNull { it.first == cur }?.second ?: "全部文件"
+            chain.add(cur to n)
+            cur = if (cur == "0") null else parentOf(cur)
+        }
+        return chain.reversed()
+    }
+
+    // ---------------------------------------------------------------- 右栏
+
+    private fun showKind(next: ViewKind) {
+        kind = next
+        renderLeft()
+        loadJob?.cancel()
+        contentBox.removeAllViews()
+        when (next) {
+            is ViewKind.Recent -> renderRecent()
+            is ViewKind.Transfers -> renderTransfers()
+            is ViewKind.Dir -> renderDir(next)
+        }
+    }
+
+    private fun focusFirstContent(view: View?) {
+        view?.post { if (!destroyed && view.isShown) view.requestFocus() }
+    }
+
+    private fun renderRecent() {
+        val history = nav.app.userStore.get().history.filter { it.id.startsWith("ql:") }
+        val seen = HashSet<String>()
+        recentItems.clear()
+        for (h in history) {
+            if (!seen.add(h.id)) continue
+            nav.app.douban.localItem(h.id)?.let { recentItems.add(it) }
+        }
+        if (recentItems.isEmpty()) {
+            contentBox.addView(emptyBox("还没有看过网盘视频", "从「已转存记录」或目录里选一个视频播放后，会出现在这里", "去已转存记录") {
+                showKind(ViewKind.Transfers)
+            }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            return
+        }
+        val cols = 5
+        val grid = Theme.verticalGrid(ctx, contentBox).apply {
+            setHorizontalSpacing(m.gridGapH)
+            setVerticalSpacing(m.gridGapV)
+            setPadding(m.pageH, Theme.dp(ctx, 8), m.pageH, Theme.dp(ctx, 10))
+            Theme.bindGridHeaderNavigation(this, cols, onManualScroll = {}) { currentKindButton }
+            adapter = RecentAdapter().also { recentAdapter = it }
+        }
+        recentGrid = grid
+        contentBox.addView(Theme.label(ctx, "共 ${recentItems.size} 部 · 仅展示网盘视频 · 按最近播放倒序", sp = 12.5f, color = Theme.PAPER_52).apply {
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+                setMargins(0, Theme.dp(ctx, 10), m.pageH, 0)
+            }
+        })
+        focusFirstContent(grid)
+    }
+
+    private fun renderTransfers() {
+        val records = tvBox.transferRecords()
+        if (records.isEmpty()) {
+            contentBox.addView(emptyBox("还没有转存记录", "在详情页或网盘分享结果里转存后会出现在这里，转存容量上限 50 条", "去搜索网盘分享") {
+                nav.openSearch()
+            }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            return
+        }
+        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(m.pageH, Theme.dp(ctx, 8), m.pageH, Theme.dp(ctx, 20)) }
+        col.addView(Theme.label(ctx, "已转存 ${records.size} 条 · 确认键播放 · 菜单键删除记录并删除网盘文件", sp = 12.5f, color = Theme.PAPER_52).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = Theme.dp(ctx, 10)
+            }
+        })
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+        var first: View? = null
+        for (r in records) {
+            val meta = buildString {
+                if (r.hitTitle != null && r.hitTitle.isNotBlank() && r.hitTitle != r.savedName) append("来自《${r.hitTitle.take(20)}》 · ")
+                append(if (r.isDir) "目录" else "单文件")
+                if (r.savedAt > 0) append(" · ").append(fmt.format(Date(r.savedAt)))
+            }
+            val row = listRow(r.savedName.ifBlank { r.itemTitle.ifBlank { "未命名" } }, meta) {
+                if (r.itemId.startsWith("db-") || nav.app.douban.localItem(r.itemId) != null) {
+                    nav.openPlayer(r.itemId)
+                } else {
+                    nav.toast("这条记录还没有对应的本地条目，可在搜索里重新找到它")
+                }
+            }
+            row.setOnKeyListener { _, keyCode, event ->
+                if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_MENU) {
+                    nav.confirm("删除这条转存记录，并从网盘删除「${r.savedName.take(20)}」？", "删除", destructive = true) {
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) { tvBox.quarkRemove(listOf(r.topFid)) }
+                            if (destroyed) return@launch
+                            if (ok) {
+                                tvBox.forgetTransfer(r.itemId)
+                                nav.toast("已删除")
+                                showKind(ViewKind.Transfers)
+                            } else {
+                                nav.toast("删除失败，记录保留，请稍后再试")
+                            }
+                        }
+                    }
+                    true
+                } else false
+            }
+            if (first == null) first = row
+            col.addView(row)
+        }
+        contentBox.addView(scrollWrap(col), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        focusFirstContent(first)
+    }
+
+    private fun renderDir(dir: ViewKind.Dir) {
+        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(m.pageH, Theme.dp(ctx, 8), m.pageH, Theme.dp(ctx, 20)) }
+        // 面包屑
+        val crumbs = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        for ((fid, name) in dir.path) {
+            val chip = Theme.pillButton(ctx, name, padH = 10, padV = 5, sp = 12.5f, quiet = fid != dir.fid).apply {
+                setOnClickListener { selectDir(fid, name) }
+            }
+            crumbs.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = Theme.dp(ctx, 6)
+            })
+            if (fid != dir.fid) crumbs.addView(Theme.label(ctx, "›", sp = 14f, color = Theme.PAPER_52).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = Theme.dp(ctx, 6) }
+            })
+        }
+        col.addView(crumbs)
+        val cache = dirCache[dir.fid]
+        if (cache == null) {
+            val loading = Theme.label(ctx, "正在读取目录…", sp = 14f, color = Theme.PAPER_70).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = Theme.dp(ctx, 16) }
+            }
+            col.addView(loading)
+            contentBox.addView(scrollWrap(col), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            loadJob = scope.launch {
+                val list = withContext(Dispatchers.IO) { tvBox.quarkList(dir.fid) }
+                if (destroyed) return@launch
+                if (list == null) {
+                    contentBox.addView(emptyBox("目录读取失败", "可能是网络问题，或夸克登录已失效", "重试") { showKind(dir) },
+                        FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                    return@launch
+                }
+                dirCache[dir.fid] = list
+                rebuildTree(); renderLeft()
+                showKind(dir)
+            }
+            return
+        }
+        val dirs = cache.filter { it.dir }.sortedBy { it.name }
+        val videos = cache.filter { !it.dir && isVideo(it.name) }.sortedBy { it.name }
+        val others = cache.filter { !it.dir && !isVideo(it.name) }
+        if (dirs.isEmpty() && videos.isEmpty()) {
+            contentBox.addView(emptyBox("这个目录里没有视频文件", "只看视频，最多往里找 4 层；可以刷新或返回上一级", "刷新") {
+                dirCache.remove(dir.fid)
+                showKind(dir)
+            }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            return
+        }
+        var first: View? = null
+        for (d in dirs) {
+            val row = listRow("▸ ${d.name}", "目录", badge = "目录") {
+                expanded.add(d.fid)
+                selectDir(d.fid, d.name)
+            }
+            if (first == null) first = row
+            col.addView(row)
+        }
+        for (v in videos) {
+            val clean = QuarkNameNormalizer.cleanTitle(v.name).ifBlank { v.name }
+            val meta = buildString {
+                if (clean != v.name.substringBeforeLast('.')) append("${v.name.take(36)}")
+                if (v.size > 0) {
+                    if (isNotEmpty()) append(" · ")
+                    append(formatSize(v.size))
+                }
+            }
+            val row = listRow(clean, meta, badge = "视频") { playEntry(v) }
+            if (first == null) first = row
+            col.addView(row)
+        }
+        if (others.isNotEmpty()) {
+            col.addView(Theme.label(ctx, "其他文件（${others.size} 个，不展示）", sp = 12f, color = Theme.PAPER_52).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = Theme.dp(ctx, 8)
+                }
+            })
+        }
+        contentBox.addView(scrollWrap(col), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        focusFirstContent(first)
+    }
+
+    private fun playEntry(entry: QuarkDirEntry) {
+        scope.launch {
+            val clean = QuarkNameNormalizer.cleanTitle(entry.name).ifBlank { entry.name }
+            val id = tvBox.localQuarkItemId(entry.fid, entry.name)
+            val type = if (entry.dir) MediaType.TV else when (QuarkSaveLayout.categoryForTitle(entry.name)) {
+                QuarkSaveLayout.DIR_TV, QuarkSaveLayout.DIR_SHORT -> MediaType.TV
+                QuarkSaveLayout.DIR_VARIETY -> MediaType.VARIETY
+                QuarkSaveLayout.DIR_ANIME -> MediaType.ANIME
+                QuarkSaveLayout.DIR_DOC -> MediaType.DOC
+                else -> MediaType.MOVIE
+            }
+            val item = MediaItem(
+                id = id,
+                title = clean,
+                type = type,
+                genres = emptyList(),
+                year = QuarkNameNormalizer.yearOf(entry.name),
+            )
+            tvBox.rememberQuarkLocal(item, entry.fid, entry.dir, entry.name)
+            nav.app.douban.putLocalItem(item)
+            if (destroyed) return@launch
+            nav.openPlayer(item.id)
+        }
+    }
+
+    // ---------------------------------------------------------------- 控件
+
+    private fun scrollWrap(col: LinearLayout): ScrollView = Theme.focusScrollView(ctx).apply {
+        isFocusable = false
+        isVerticalScrollBarEnabled = false
+        descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        Theme.configureScrollView(ctx, this)
+        addView(col, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun emptyBox(title: String, desc: String, action: String, onAction: () -> Unit): LinearLayout {
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(m.pageH, 0, m.pageH, Theme.dp(ctx, 30))
+        }
+        box.addView(Theme.label(ctx, title, sp = 19f, color = Theme.PAPER_100, bold = true))
+        box.addView(Theme.label(ctx, desc, sp = 13.5f, color = Theme.PAPER_70, maxLines = 2).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = Theme.dp(ctx, 8)
+            }
+        })
+        val btn = Theme.pillButton(ctx, action, primary = true, padH = 18, padV = 8, sp = 14f).apply { setOnClickListener { onAction() } }
+        box.addView(btn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Theme.dp(ctx, 16)
+        })
+        btn.post { if (!destroyed) btn.requestFocus() }
+        return box
+    }
+
+    private fun listRow(title: String, meta: String, badge: String? = null, onClick: () -> Unit): LinearLayout {
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isClickable = true
+            setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 10), Theme.dp(ctx, 14), Theme.dp(ctx, 10))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = Theme.dp(ctx, 6)
+            }
+            background = Theme.focusBox(ctx, normalBg = Theme.INK_900, focusedBg = Theme.INK_800, normalStroke = 1, radiusDp = 12)
+            addView(Theme.label(ctx, title, sp = 14.5f, color = Theme.PAPER_100, bold = true, maxLines = 1), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            if (meta.isNotBlank()) {
+                addView(Theme.label(ctx, meta, sp = 12f, color = Theme.PAPER_52, maxLines = 1).apply {
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        leftMargin = Theme.dp(ctx, 12)
+                    }
+                })
+            }
+            if (badge != null) {
+                addView(Theme.label(ctx, badge, sp = 11.5f, color = Theme.BAMBOO_300).apply {
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        leftMargin = Theme.dp(ctx, 12)
+                    }
+                })
+            }
+            setOnClickListener { onClick() }
+        }
+        return row
+    }
+
+    private fun isVideo(name: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return ext in setOf("mp4", "mkv", "mov", "avi", "ts", "flv", "wmv", "m4v", "webm", "rmvb", "mpg", "mpeg", "3gp")
+    }
+
+    private fun formatSize(bytes: Long): String = when {
+        bytes >= 1L shl 30 -> String.format(Locale.US, "%.2fGB", bytes / 1073741824.0)
+        bytes >= 1L shl 20 -> String.format(Locale.US, "%.0fMB", bytes / 1048576.0)
+        bytes >= 1L shl 10 -> String.format(Locale.US, "%.0fKB", bytes / 1024.0)
+        else -> "${bytes}B"
+    }
+
+    private inner class RecentAdapter : RecyclerView.Adapter<RecentAdapter.VH>() {
+        override fun getItemCount(): Int = recentItems.size
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH = VH(MediaCardView(ctx, wide = false))
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val item = recentItems[position]
+            val h = nav.app.userStore.get().history.firstOrNull { it.id == item.id }
+            val pct = h?.let { e -> if (e.duration > 0) ((e.position / e.duration) * 100).toInt().coerceIn(0, 100) else null }
+            holder.card.bind(nav.app, item, progressPct = pct)
+            holder.card.setOnClickListener { nav.openPlayer(item.id) }
+        }
+
+        inner class VH(val card: MediaCardView) : RecyclerView.ViewHolder(card)
+    }
+}
