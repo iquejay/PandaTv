@@ -197,7 +197,8 @@ class Quark : Spider() {
                                 .put("fid", f.fid)
                                 .put("name", f.name)
                                 .put("dir", f.dir)
-                                .put("size", f.size),
+                                .put("size", f.size)
+                                .put("updatedAt", f.updatedAt),
                         )
                     }
                     JSONObject().put("ok", true).put("files", arr)

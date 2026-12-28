@@ -95,7 +95,8 @@ class UserStore(private val file: File) {
 
     companion object {
         private val EPISODE_KEY = Regex("[a-f0-9]{64}")
-        private val VALID_ID = Regex("^db-\\d{1,16}$")
+        // ql: 本地夸克视频、sl: 短剧视频与 db- 豆瓣条目共用同一份播放历史（§4.11.2 最近观看）。
+        private val VALID_ID = Regex("^(db-\\d{1,16}|(ql|sl):[A-Za-z0-9_=.:|-]{1,256})$")
 
         fun initialUserState(): UserState =
             UserState(emptyList(), emptyList(), emptyList(), Constants.DEFAULT_SETTINGS)

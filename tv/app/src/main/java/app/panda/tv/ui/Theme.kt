@@ -962,7 +962,7 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         }
     }
 
-    fun bind(app: PandaTvApp, item: MediaItem, subtitleOverride: String? = null, progressPct: Int? = null) {
+    fun bind(app: PandaTvApp, item: MediaItem, subtitleOverride: String? = null, progressPct: Int? = null, statusOverride: String? = null) {
         tag = item.id
         boundApp = app
         boundImageUrl = if (wide) Rules.wideImage(item) else item.poster ?: item.backdrop
@@ -978,7 +978,7 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
             scoreBadge.visibility = View.INVISIBLE
         }
 
-        val status = if (progressPct == null) Rules.statusText(item) else null
+        val status = statusOverride ?: if (progressPct == null) Rules.statusText(item) else null
         if (status != null) {
             if (statusBadge.text.toString() != status) statusBadge.text = status
             if (statusBadge.visibility != View.VISIBLE) statusBadge.visibility = View.VISIBLE

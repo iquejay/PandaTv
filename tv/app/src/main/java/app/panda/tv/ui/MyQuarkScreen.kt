@@ -15,8 +15,10 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import app.panda.tv.model.Copy
+import app.panda.tv.model.HistoryEntry
 import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
+import app.panda.tv.model.StateAction
 import app.panda.tv.tvbox.CloudDriveProvider
 import app.panda.tv.shortline.ShortDramaCatalog
 import app.panda.tv.tvbox.QrCodeRenderer
@@ -85,9 +87,14 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private var treeNodes: List<Pair<String, String>> = emptyList() // fid to name, flattened visible tree
 
     private var loadJob: Job? = null
-    private val recentItems = ArrayList<MediaItem>()
+    /** 最近观看按「清洗片名 + 年份」聚合，同片多版本 / 多集合成一张卡。 */
+    private data class RecentGroup(val key: String, val title: String, val entries: List<Pair<MediaItem, HistoryEntry>>)
+    private val recentGroups = ArrayList<RecentGroup>()
     private var recentGrid: androidx.leanback.widget.VerticalGridView? = null
     private var recentAdapter: RecentAdapter? = null
+    private var recentOverlay: FrameLayout? = null
+    private var recentOverlayCard: LinearLayout? = null
+    private var recentFocusTarget: View? = null
     private var currentKindButton: View? = null
     private var destroyed = false
     // 批量选择（S3 §4.11.6）：「已转存记录」与「目录内容区」都可按菜单键进入多选；selected 存 fid（转存记录为 topFid，目录区为条目 fid）。
@@ -98,6 +105,11 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private var moveCurFid: String? = null
     private val movePath = ArrayList<Pair<String, String>>()
     private var moveFids: List<String> = emptyList()
+    // S4 目录页排序悬浮层（§4.11.3）：名称升序（默认，目录在前）/ 名称降序 / 更新时间。
+    private enum class DirSort(val label: String) { NAME_ASC("名称升序"), NAME_DESC("名称降序"), UPDATED("更新时间") }
+    private var dirSort: DirSort = DirSort.NAME_ASC
+    private var sortOverlay: FrameLayout? = null
+    private var sortFocusTarget: View? = null
 
     init {
         val header = LinearLayout(ctx).apply {
@@ -142,6 +154,14 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
 
     override fun onBackPressed(): Boolean {
+        if (sortOverlay != null) {
+            closeSortOverlay()
+            return true
+        }
+        if (recentOverlay != null) {
+            closeRecentOverlay()
+            return true
+        }
         if (moveOverlay != null) {
             moveJob?.cancel()
             closeMoveOverlay()
@@ -453,13 +473,20 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
     private fun renderRecent() {
         val history = nav.app.userStore.get().history.filter { it.id.startsWith("ql:") }
-        val seen = HashSet<String>()
-        recentItems.clear()
+        val grouped = LinkedHashMap<String, MutableList<Pair<MediaItem, HistoryEntry>>>()
         for (h in history) {
-            if (!seen.add(h.id)) continue
-            nav.app.douban.localItem(h.id)?.let { recentItems.add(it) }
+            val item = nav.app.douban.localItem(h.id) ?: continue
+            val clean = QuarkNameNormalizer.cleanTitle(item.title).ifBlank { item.title }
+            val key = "$clean|${item.year ?: ""}"
+            grouped.getOrPut(key) { ArrayList() }.add(item to h)
         }
-        if (recentItems.isEmpty()) {
+        recentGroups.clear()
+        for ((key, list) in grouped) {
+            val sorted = list.sortedByDescending { it.second.at }
+            recentGroups.add(RecentGroup(key, sorted.first().first.title, sorted))
+        }
+        recentGroups.sortByDescending { it.entries.first().second.at }
+        if (recentGroups.isEmpty()) {
             contentBox.addView(emptyBox("还没有看过网盘视频", "从「已转存记录」或目录里选一个视频播放后，会出现在这里", "去已转存记录") {
                 showKind(ViewKind.Transfers)
             }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -474,12 +501,145 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             adapter = RecentAdapter().also { recentAdapter = it }
         }
         recentGrid = grid
-        contentBox.addView(Theme.label(ctx, "共 ${recentItems.size} 部 · 仅展示网盘视频 · 按最近播放倒序", sp = 12.5f, color = Theme.PAPER_52).apply {
+        val videoCount = recentGroups.sumOf { it.entries.size }
+        contentBox.addView(Theme.label(ctx, "共 ${recentGroups.size} 部 · $videoCount 个视频 · 仅展示网盘视频 · 按最近播放倒序", sp = 12.5f, color = Theme.PAPER_52).apply {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
                 setMargins(0, Theme.dp(ctx, 10), m.pageH, 0)
             }
         })
         focusFirstContent(grid)
+    }
+
+    private fun recentBadge(group: RecentGroup, pct: Int?): String? {
+        val parts = ArrayList<String>()
+        if (group.entries.size > 1) parts.add("${group.entries.size} 个版本")
+        if (pct != null) parts.add(if (pct >= 95) "已看完" else "$pct%")
+        return parts.joinToString(" · ").takeIf { it.isNotEmpty() }
+    }
+
+    private fun closeRecentOverlay() {
+        val overlay = recentOverlay ?: return
+        recentOverlay = null
+        recentOverlayCard = null
+        root.removeView(overlay)
+        val target = recentFocusTarget
+        recentFocusTarget = null
+        target?.post { if (!destroyed && target.isShown) target.requestFocus() }
+    }
+
+    /** 轻量浮层叠加在海报墙之上，不位移、不换页；默认焦点落首个安全项。 */
+    private fun showRecentMenu(group: RecentGroup, anchor: View) {
+        closeRecentOverlay()
+        recentFocusTarget = anchor
+        val overlay = FrameLayout(ctx).apply {
+            setBackgroundColor(0xB3000000.toInt())
+            isFocusable = true
+            setOnClickListener { closeRecentOverlay() }
+        }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Theme.dp(ctx, 20), Theme.dp(ctx, 16), Theme.dp(ctx, 20), Theme.dp(ctx, 18))
+            background = Theme.box(Theme.INK_900, Theme.LINE_2, radiusDp = 16, ctx = ctx)
+            layoutParams = FrameLayout.LayoutParams(minOf(Theme.dp(ctx, 640), m.innerW), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        }
+        card.addView(Theme.label(ctx, group.title, sp = 17f, color = Theme.PAPER_100, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = Theme.dp(ctx, 12) }
+        })
+        val actions = ArrayList<Pair<String, () -> Unit>>()
+        if (group.entries.size > 1) actions.add("切换版本 / 集数（${group.entries.size}）›" to { showRecentVersions(group) })
+        actions.add("查看详情" to { showRecentDetail(group) })
+        actions.add("从最近观看移除" to {
+            nav.confirm("从最近观看移除「${group.title.take(18)}」？文件仍在网盘", "移除", destructive = true) {
+                group.entries.forEach { nav.app.userStore.dispatch(StateAction.RemoveHistory(it.first.id)) }
+                closeRecentOverlay()
+                nav.toast("已移除，文件仍在网盘")
+                showKind(ViewKind.Recent)
+            }
+        })
+        val first = addRecentOverlayRows(card, actions, destructiveLast = true)
+        overlay.addView(card)
+        root.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        recentOverlay = overlay
+        recentOverlayCard = card
+        first?.post { if (!destroyed) first?.requestFocus() }
+    }
+
+    private fun addRecentOverlayRows(card: LinearLayout, actions: List<Pair<String, () -> Unit>>, destructiveLast: Boolean = false): View? {
+        var first: View? = null
+        for ((idx, action) in actions.withIndex()) {
+            val last = idx == actions.size - 1
+            val btn = Theme.pillButton(ctx, action.first, primary = idx == 0, quiet = idx > 0, danger = destructiveLast && last, padH = 16, padV = 9, sp = 14f).apply {
+                setOnClickListener { action.second() }
+                setOnKeyListener { _, keyCode, event ->
+                    if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_MENU) {
+                        closeRecentOverlay()
+                        true
+                    } else false
+                }
+            }
+            btn.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = Theme.dp(ctx, 8)
+            }
+            if (first == null) first = btn
+            card.addView(btn)
+        }
+        return first
+    }
+
+    private fun showRecentVersions(group: RecentGroup) {
+        val card = recentOverlayCard ?: return
+        card.removeAllViews()
+        card.addView(Theme.label(ctx, "${group.title} · 选择版本 / 集数", sp = 16f, color = Theme.PAPER_100, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = Theme.dp(ctx, 10) }
+        })
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+        var first: View? = null
+        for ((item, h) in group.entries) {
+            val pct = if (h.duration > 0) ((h.position / h.duration) * 100).toInt().coerceIn(0, 100) else null
+            val meta = buildString {
+                append("第 ${h.episode} 集")
+                if (pct != null) append(" · ${if (pct >= 95) "已看完" else "已看 $pct%"}")
+                append(" · ").append(fmt.format(Date(h.at)))
+            }
+            val row = listRow(item.title, meta, badge = if (pct != null && pct >= 95) "已看完" else null) {
+                closeRecentOverlay()
+                nav.openPlayer(item.id)
+            }
+            if (first == null) first = row
+            card.addView(row)
+        }
+        first?.post { if (!destroyed) first?.requestFocus() }
+    }
+
+    private fun showRecentDetail(group: RecentGroup) {
+        val card = recentOverlayCard ?: return
+        card.removeAllViews()
+        val (item, h) = group.entries.first()
+        val rec = tvBox.transferRecord(item.id)
+        val pct = if (h.duration > 0) ((h.position / h.duration) * 100).toInt().coerceIn(0, 100) else null
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+        val lines = ArrayList<String>()
+        lines.add("原始名称：${item.title}")
+        lines.add("最近播放：${fmt.format(Date(h.at))} · 第 ${h.episode} 集")
+        lines.add("续播进度：${if (pct == null) "未记录" else if (pct >= 95) "已看完" else "$pct%"}")
+        if (rec != null) lines.add("所在网盘：${rec.savedName}")
+        card.addView(Theme.label(ctx, "查看详情", sp = 16f, color = Theme.PAPER_100, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = Theme.dp(ctx, 10) }
+        })
+        for (line in lines) {
+            card.addView(Theme.label(ctx, line, sp = 13.5f, color = Theme.PAPER_70).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = Theme.dp(ctx, 6) }
+            })
+        }
+        val openDir = Theme.pillButton(ctx, "打开所在目录", primary = true, padH = 16, padV = 9, sp = 14f).apply {
+            setOnClickListener {
+                closeRecentOverlay()
+                if (rec != null) showKind(ViewKind.Dir(rec.topFid, listOf("全部文件" to "0", rec.savedName to rec.topFid)))
+                else showKind(ViewKind.Transfers)
+            }
+        }
+        card.addView(openDir, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = Theme.dp(ctx, 8) })
+        openDir.post { if (!destroyed) openDir.requestFocus() }
     }
 
     private fun exitSelection() {
@@ -563,7 +723,45 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         if (selecting) {
             col.addView(selectHeader(records.map { it.topFid }) { renderTransfers() })
         } else {
-            val hintText = "已转存 ${records.size} 条（上限 50）· 确认键播放 · 长按重命名 · 菜单键多选 / 删除" +
+            val cap = app.panda.tv.tvbox.QuarkTransferStore.MAX_TRANSFERS
+            val capBox = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = Theme.dp(ctx, 10) }
+            }
+            val capRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            capRow.addView(Theme.label(ctx, "已转存 ${records.size}/$cap", sp = 13.5f, color = Theme.PAPER_70, bold = true), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val cleanBtn = Theme.pillButton(ctx, "清理最早记录 ›", quiet = true, padH = 10, padV = 5, sp = 12.5f).apply {
+                setOnClickListener {
+                    val oldest = tvBox.transferRecords().minByOrNull { it.savedAt } ?: return@setOnClickListener
+                    nav.confirm("删除最早转存的「${oldest.savedName.take(18)}」及其网盘目录？此操作不可恢复", "删除", destructive = true) {
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) { tvBox.quarkRemove(listOf(oldest.topFid)) }
+                            if (destroyed) return@launch
+                            if (ok) {
+                                tvBox.forgetTransfer(oldest.itemId)
+                                dirCache.clear()
+                                nav.toast("已清理最早记录")
+                                showKind(ViewKind.Transfers)
+                            } else {
+                                nav.toast("删除失败，记录保留，请稍后再试")
+                            }
+                        }
+                    }
+                }
+            }
+            capRow.addView(cleanBtn)
+            capBox.addView(capRow)
+            val barRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Theme.dp(ctx, 4)).apply { topMargin = Theme.dp(ctx, 6) }
+            }
+            barRow.addView(View(ctx).apply { background = Theme.box(Theme.BAMBOO_400, 0, radiusDp = 99, ctx = ctx) },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, records.size.coerceAtLeast(1).toFloat()))
+            barRow.addView(View(ctx).apply { background = Theme.box(Theme.LINE, 0, radiusDp = 99, ctx = ctx) },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, (cap - records.size).coerceAtLeast(0).toFloat()))
+            capBox.addView(barRow)
+            col.addView(capBox)
+            val hintText = "确认键播放 · 长按重命名 · 菜单键多选 / 删除" +
                 (evicted?.let { " · 已按先进先出清理最早的「${it.take(12)}」" } ?: "")
             col.addView(Theme.label(ctx, hintText, sp = 12.5f, color = Theme.PAPER_52).apply {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -643,6 +841,7 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     // ---------------------------------------------------------------- 批量移动：选择目标目录（S3 §4.11.6）
 
     private fun openMovePicker(fids: List<String>) {
+        if (moveOverlay != null && moveOverlay?.parent == null) moveOverlay = null
         if (moveOverlay != null || destroyed || fids.isEmpty()) return
         moveFids = fids
         moveCurFid = null
@@ -652,10 +851,11 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             isClickable = true
         }
         moveOverlay = overlay
-        (root.parent as? ViewGroup)?.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val host = root.parent as? ViewGroup ?: root
+        host.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         moveJob?.cancel()
         moveJob = scope.launch {
-            val rootFiles = withContext(Dispatchers.IO) { tvBox.quarkList("0") }
+            val rootFiles = runCatching { withContext(Dispatchers.IO) { tvBox.quarkList("0") } }.getOrNull()
             if (destroyed || moveOverlay !== overlay) return@launch
             val root = rootFiles?.let { QuarkSaveLayout.pickRootDir(it) }
             if (root == null) {
@@ -845,8 +1045,8 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             }
             return
         }
-        val dirs = cache.filter { it.dir }.sortedBy { it.name }
-        val videos = cache.filter { !it.dir && isVideo(it.name) }.sortedBy { it.name }
+        val dirs = applyDirSort(cache.filter { it.dir })
+        val videos = applyDirSort(cache.filter { !it.dir && isVideo(it.name) })
         val others = cache.filter { !it.dir && !isVideo(it.name) }
         if (dirs.isEmpty() && videos.isEmpty()) {
             exitSelection()
@@ -865,9 +1065,17 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 col.addView(selectHeader(entryIds) { renderDir(dir) })
             }
         } else {
-            col.addView(Theme.label(ctx, "菜单键进入多选 · 长按 / 确认键播放或进入目录", sp = 12.5f, color = Theme.PAPER_52).apply {
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = Theme.dp(ctx, 10) }
-            })
+            val infoRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = Theme.dp(ctx, 10) }
+            }
+            infoRow.addView(Theme.label(ctx, "菜单键进入多选 · 长按 / 确认键播放或进入目录", sp = 12.5f, color = Theme.PAPER_52), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val sortBtn = Theme.pillButton(ctx, "排序 · ${dirSort.label}", quiet = true, padH = 10, padV = 4, sp = 12.5f).apply {
+                setOnClickListener { showSortOverlay(this, dir) }
+            }
+            infoRow.addView(sortBtn)
+            col.addView(infoRow)
         }
         var first: View? = null
         for (d in dirs) {
@@ -939,6 +1147,61 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         }
         contentBox.addView(scrollWrap(col), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         focusFirstContent(first)
+    }
+
+    private fun <T : QuarkDirEntry> applyDirSort(list: List<T>): List<T> = when (dirSort) {
+        DirSort.NAME_ASC -> list.sortedBy { it.name.lowercase(Locale.getDefault()) }
+        DirSort.NAME_DESC -> list.sortedByDescending { it.name.lowercase(Locale.getDefault()) }
+        DirSort.UPDATED -> list.sortedByDescending { it.updatedAt }
+    }
+
+    private fun closeSortOverlay() {
+        val overlay = sortOverlay ?: return
+        sortOverlay = null
+        root.removeView(overlay)
+        val target = sortFocusTarget
+        sortFocusTarget = null
+        target?.post { if (!destroyed && target.isShown) target.requestFocus() }
+    }
+
+    /** 贴近顶部的排序悬浮层，下方列表留原位不位移；选中即收起并把焦点留在排序入口。 */
+    private fun showSortOverlay(anchor: View, dir: ViewKind.Dir) {
+        closeSortOverlay()
+        sortFocusTarget = anchor
+        val overlay = FrameLayout(ctx).apply {
+            setBackgroundColor(0x99000000.toInt())
+            isFocusable = true
+            setOnClickListener { closeSortOverlay() }
+        }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Theme.dp(ctx, 18), Theme.dp(ctx, 14), Theme.dp(ctx, 18), Theme.dp(ctx, 14))
+            background = Theme.box(Theme.INK_900, Theme.LINE_2, radiusDp = 14, ctx = ctx)
+            layoutParams = FrameLayout.LayoutParams(minOf(Theme.dp(ctx, 420), m.innerW), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = Theme.dp(ctx, 140)
+            }
+        }
+        card.addView(Theme.label(ctx, "排序方式", sp = 15f, color = Theme.PAPER_100, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = Theme.dp(ctx, 8) }
+        })
+        var currentBtn: View? = null
+        for (option in DirSort.values()) {
+            val btn = Theme.pillButton(ctx, if (option == dirSort) "${option.label} ✓" else option.label, primary = option == dirSort, quiet = option != dirSort, padH = 14, padV = 8, sp = 14f).apply {
+                setOnClickListener {
+                    dirSort = option
+                    closeSortOverlay()
+                    renderDir(dir)
+                }
+            }
+            btn.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = Theme.dp(ctx, 6) }
+            if (option == dirSort) currentBtn = btn
+            card.addView(btn)
+        }
+        overlay.addView(card)
+        root.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        sortOverlay = overlay
+        val focus = currentBtn ?: card.getChildAt(1)
+        focus?.post { if (!destroyed) focus.requestFocus() }
     }
 
     /** 目录区条目：菜单键进入多选 / 多选时切换勾选。 */
@@ -1058,16 +1321,22 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
 
     private inner class RecentAdapter : RecyclerView.Adapter<RecentAdapter.VH>() {
-        override fun getItemCount(): Int = recentItems.size
+        override fun getItemCount(): Int = recentGroups.size
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH = VH(MediaCardView(ctx, wide = false))
 
         override fun onBindViewHolder(holder: VH, position: Int) {
-            val item = recentItems[position]
-            val h = nav.app.userStore.get().history.firstOrNull { it.id == item.id }
-            val pct = h?.let { e -> if (e.duration > 0) ((e.position / e.duration) * 100).toInt().coerceIn(0, 100) else null }
-            holder.card.bind(nav.app, item, progressPct = pct)
+            val group = recentGroups[position]
+            val (item, h) = group.entries.first()
+            val pct = if (h.duration > 0) ((h.position / h.duration) * 100).toInt().coerceIn(0, 100) else null
+            holder.card.bind(nav.app, item, progressPct = pct, statusOverride = recentBadge(group, pct))
             holder.card.setOnClickListener { nav.openPlayer(item.id) }
+            holder.card.setOnKeyListener { v, keyCode, event ->
+                if (event.action == KeyEvent.ACTION_DOWN && (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_INFO)) {
+                    showRecentMenu(group, v)
+                    true
+                } else false
+            }
         }
 
         inner class VH(val card: MediaCardView) : RecyclerView.ViewHolder(card)

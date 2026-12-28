@@ -12,7 +12,7 @@ interface QuarkDirOps {
     suspend fun ensureDir(parentFid: String, name: String): String?
 }
 
-data class QuarkDirEntry(val fid: String, val name: String, val dir: Boolean, val size: Long = 0L)
+data class QuarkDirEntry(val fid: String, val name: String, val dir: Boolean, val size: Long = 0L, val updatedAt: Long = 0L)
 
 /**
  * 夸克转存目录布局（§3.4）。

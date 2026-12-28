@@ -28,7 +28,7 @@ internal class QuarkClient(private val context: Context) {
     /** 自己网盘里已转存的历史资源：fid 可直接取链，无需再转存。 */
     class OwnHit(val fid: String, val name: String, val path: String, val videoCount: Int, val isFolder: Boolean)
 
-    class ShareFile(val fid: String, val name: String, val dir: Boolean, val size: Long, val category: Int)
+    class ShareFile(val fid: String, val name: String, val dir: Boolean, val size: Long, val category: Int, val updatedAt: Long = 0L)
 
     class PlayStream(val url: String, val cookie: String, val resolution: String, val format: String)
 
@@ -246,7 +246,7 @@ internal class QuarkClient(private val context: Context) {
             val fid = f.optString("fid").trim()
             val name = f.optString("file_name").trim()
             if (fid.isEmpty() || name.isEmpty()) continue
-            out.add(ShareFile(fid, name, f.optBoolean("dir", false), f.optLong("size", 0L), f.optInt("category", 0)))
+            out.add(ShareFile(fid, name, f.optBoolean("dir", false), f.optLong("size", 0L), f.optInt("category", 0), f.optLong("updated_at", 0L)))
         }
         return out
     }
@@ -347,7 +347,7 @@ internal class QuarkClient(private val context: Context) {
             val fid = f.optString("fid").trim()
             val name = f.optString("file_name").trim()
             if (fid.isEmpty() || name.isEmpty()) continue
-            out.add(ShareFile(fid, name, f.optBoolean("dir", false), f.optLong("size", 0L), f.optInt("category", 0)))
+            out.add(ShareFile(fid, name, f.optBoolean("dir", false), f.optLong("size", 0L), f.optInt("category", 0), f.optLong("updated_at", 0L)))
         }
         return out
     }
@@ -464,13 +464,25 @@ internal class QuarkClient(private val context: Context) {
         check(root.optInt("status") == 200) { root.optString("message").ifBlank { "重命名失败" } }
     }
 
+    /** 等待夸克异步文件任务完成（status=2 完成；超时则报错，不误报成功）。 */
+    private fun awaitTask(taskId: String, label: String) {
+        val deadline = System.currentTimeMillis() + 30_000L
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(600)
+            val task = JSONObject(getJson(withDt("$BASE/task?task_id=$taskId"), "https://pan.quark.cn/"))
+            val data = task.optJSONObject("data") ?: continue
+            if (data.optInt("status") == 2) return
+        }
+        error("${label}任务超时，请稍后在网盘里查看")
+    }
+
     /** 删除自己网盘里的文件 / 目录（只由宿主对转存记录在案的顶层 fid 调用）。 */
     fun deleteFiles(fids: List<String>) {
         val list = fids.map { it.trim() }.filter { it.isNotEmpty() }
         check(list.isNotEmpty()) { "缺少要删除的文件" }
         val body = JSONObject()
-            .put("fid_list", JSONArray(list))
             .put("action_type", 2)
+            .put("filelist", JSONArray(list))
             .put("exclude_fids", JSONArray())
             .toString()
         val root = JSONObject(postRaw(withDt("$BASE/file/delete"), exactJson(body), mapOf(
@@ -481,6 +493,8 @@ internal class QuarkClient(private val context: Context) {
             "Content-Type" to "application/json",
         )))
         check(root.optInt("status") == 200) { root.optString("message").ifBlank { "删除失败" } }
+        root.optJSONObject("data")?.optString("task_id").orEmpty()
+            .takeIf { it.isNotEmpty() }?.let { awaitTask(it, "删除") }
     }
 
     /** 把自己网盘的文件 / 目录移动到目标目录（S3 §4.11.6 批量移动；只由宿主对转存记录在案项调用）。 */
@@ -490,7 +504,7 @@ internal class QuarkClient(private val context: Context) {
         check(toPdirFid.isNotBlank()) { "缺少目标目录" }
         check(list.none { it == toPdirFid }) { "不能移动到自身" }
         val body = JSONObject()
-            .put("fid_list", JSONArray(list))
+            .put("filelist", JSONArray(list))
             .put("to_pdir_fid", toPdirFid)
             .toString()
         val root = JSONObject(postRaw(withDt("$BASE/file/move"), exactJson(body), mapOf(
@@ -501,6 +515,8 @@ internal class QuarkClient(private val context: Context) {
             "Content-Type" to "application/json",
         )))
         check(root.optInt("status") == 200) { root.optString("message").ifBlank { "移动失败" } }
+        root.optJSONObject("data")?.optString("task_id").orEmpty()
+            .takeIf { it.isNotEmpty() }?.let { awaitTask(it, "移动") }
     }
 
     /**

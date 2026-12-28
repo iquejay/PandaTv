@@ -33,6 +33,24 @@ import java.nio.file.Files
 import java.util.concurrent.Executors
 
 class UsageStateTest {
+    @Test fun `local quark and short drama ids share playback history`() {
+        val dir = Files.createTempDirectory("panda-tv-local-history").toFile()
+        try {
+            val file = File(dir, "state.json")
+            val store = UserStore(file)
+            val quark = app.panda.tv.model.HistoryEntry("ql:abc123_xyz", 1, 42.0, 120.0, 1_700_000_000_000L, null)
+            val drama = app.panda.tv.model.HistoryEntry("sl:local-b|YWJj", 3, 15.0, 90.0, 1_700_000_001_000L, null)
+            store.dispatch(StateAction.RecordHistory(quark))
+            store.dispatch(StateAction.RecordHistory(drama))
+            assertEquals(listOf(drama, quark), UserStore(file).get().history)
+            assertThrows(IllegalArgumentException::class.java) {
+                store.dispatch(StateAction.RecordHistory(quark.copy(id = "../evil")))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun `committed history survives a clock correction and writing the next backup`() {
         val dir = Files.createTempDirectory("panda-tv-clock").toFile()
         try {

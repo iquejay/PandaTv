@@ -440,14 +440,24 @@ class TvBoxManager(
     }
 
     private fun builtinQuarkSite(): TvBoxSite =
-        runtime.currentConfig()?.sites?.firstOrNull { it.key == BUILTIN_QUARK_SITE_KEY }
+        runtime.activeSite(BUILTIN_QUARK_SITE_KEY)
+            ?: runtime.currentConfig()?.sites?.firstOrNull { it.key == BUILTIN_QUARK_SITE_KEY }
             ?: builtinQuarkConfig().sites.first()
 
     private suspend fun quarkAction(payload: String): Map<String, Any?> = withContext(Dispatchers.IO) {
-        val raw = runtime.quarkWrite(builtinQuarkSite(), payload)
-        val obj = runCatching { Json.parseObject(raw) }.getOrNull() ?: error("夸克网盘插件无响应")
-        if (obj["ok"] != true) error(Json.text(obj["error"]) ?: "夸克网盘操作失败")
-        obj
+        fun invoke(): Map<String, Any?> {
+            val raw = runtime.quarkWrite(builtinQuarkSite(), payload)
+            val obj = runCatching { Json.parseObject(raw) }.getOrNull() ?: error("夸克网盘插件无响应")
+            if (obj["ok"] != true) error(Json.text(obj["error"]) ?: "夸克网盘操作失败")
+            return obj
+        }
+        // 配置尚未激活时（如冷启动直接进「我的夸克」）先补齐内置线路再重试，避免误报「线路已更新」。
+        runCatching { invoke() }.getOrElse { err ->
+            if (err.message == "线路已更新，请重试") {
+                loadActiveConfigBlocking()
+                invoke()
+            } else throw err
+        }
     }
 
     private val quarkDirOps = object : QuarkDirOps {
@@ -457,9 +467,9 @@ class TvBoxManager(
                 val row = Json.row(raw)
                 val id = Json.text(row["fid"]) ?: return@mapNotNull null
                 val name = Json.text(row["name"]) ?: return@mapNotNull null
-                QuarkDirEntry(id, name, row["dir"] == true, (row["size"] as? Number)?.toLong() ?: 0L)
+                QuarkDirEntry(id, name, row["dir"] == true, (row["size"] as? Number)?.toLong() ?: 0L, (row["updatedAt"] as? Number)?.toLong() ?: 0L)
             }
-        }.getOrNull()
+        }.onFailure { Log.w(TAG, "[quark] list fail: ${it.message}") }.getOrNull()
 
         override suspend fun ensureDir(parentFid: String, name: String): String? = runCatching {
             val out = quarkAction(Json.stringify(mapOf("op" to "ensureDir", "parent" to parentFid, "name" to name)))
