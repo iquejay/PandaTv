@@ -169,6 +169,28 @@ class MetadataStore(
                 val it = Json.row(rec["item"])
                 val kind = rec["kind"] as? String
                 if (kind != "tv" && kind != "movie") continue
+                val rawId = Json.text(it["id"]).orEmpty()
+                if (rawId.isNotEmpty() && !rawId.removePrefix("db-").all { c -> c in '0'..'9' }) {
+                    // 本地条目（ql: 网盘视频 / sl: 短剧等）不是豆瓣条目，不经过 Normalize（它只认 1–16 位数字 id），
+                    // 否则冷启动后「最近观看」会全部丢失。
+                    val localTitle = Json.text(it["title"]) ?: continue
+                    val localUpdated = (rec["updatedAt"] as? Number)?.toLong()?.takeIf { it > 0L } ?: continue
+                    val localType = MediaType.fromWire(it["type"] as? String) ?: MediaType.MOVIE
+                    entries[rawId] = CatalogRecord(
+                        item = app.panda.tv.model.MediaItem(
+                            id = rawId,
+                            title = localTitle,
+                            type = localType,
+                            genres = emptyList(),
+                            poster = Json.text(it["poster"]),
+                            backdrop = Json.text(it["backdrop"]),
+                            year = Json.positiveInt(it["year"]),
+                        ),
+                        kind = if (localType == MediaType.TV) "tv" else "movie",
+                        updatedAt = localUpdated,
+                    )
+                    continue
+                }
                 val restored = Normalize.normalize(
                     mapOf(
                         "id" to Json.text(it["id"])?.removePrefix("db-"),

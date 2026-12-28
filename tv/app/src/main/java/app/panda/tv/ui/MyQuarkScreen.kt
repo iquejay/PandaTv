@@ -501,6 +501,7 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             adapter = RecentAdapter().also { recentAdapter = it }
         }
         recentGrid = grid
+        contentBox.addView(grid, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val videoCount = recentGroups.sumOf { it.entries.size }
         contentBox.addView(Theme.label(ctx, "共 ${recentGroups.size} 部 · $videoCount 个视频 · 仅展示网盘视频 · 按最近播放倒序", sp = 12.5f, color = Theme.PAPER_52).apply {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {

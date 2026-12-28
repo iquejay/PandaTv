@@ -254,6 +254,15 @@ internal class QuarkClient(private val context: Context) {
     /** 自己网盘某目录内的全部视频文件（含子目录，最多 3 层），供同目录多版本识别（S3 §4.11.6）。 */
     fun ownVideoFiles(fid: String): List<ShareFile> = collectOwnVideos(fid, 3).sortedBy { it.name }
 
+    /**
+     * 仅当前目录的直接视频子项（不递归子目录）。同目录多版本识别必须只看直接子项：
+     * 递归会把子目录（如「4K 60帧 高码版」）里的文件混进来，主体名不一致导致误判为不识别。
+     */
+    fun ownDirectVideos(fid: String): List<ShareFile> =
+        listOwn(fid).orEmpty()
+            .filter { !it.dir && (it.category == 1 || QuarkEpisodes.isVideoName(it.name)) }
+            .sortedBy { it.name }
+
     /** 自己网盘的目录/文件 → 剧集表； EpisodeRef 的 shareUrl/pwdId 留空，播放时走 resolvePlay。 */
     fun inspectOwn(fid: String, name: String, isFolder: Boolean): Pair<String, List<EpisodeRef>> {
         cookie()

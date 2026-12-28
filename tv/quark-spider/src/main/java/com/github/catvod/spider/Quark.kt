@@ -97,7 +97,7 @@ class Quark : Spider() {
         // 同目录多版本（S3 §4.11.6）：一个电影目录里同时有 4K/1080P/导演剪辑版等版本文件时，
         // 不拆成多集，而是输出多条线路（flag = quark-<版本>），宿主线路面板按版本切换后重新取链。
         if (ref.isFolder) {
-            val versions = runCatching { QuarkVersions.detect(c.ownVideoFiles(ref.fid).map { QuarkVersions.File(it.fid, it.name) }) }.getOrNull()
+            val versions = runCatching { QuarkVersions.detect(c.ownDirectVideos(ref.fid).map { QuarkVersions.File(it.fid, it.name) }) }.getOrNull()
             if (versions != null && versions.size > 1) {
                 Log.i(TAG, "detail own versions n=${versions.size} labels=${versions.joinToString("/") { it.label }}")
                 val from = versions.joinToString("$$$") { "quark-" + it.label.replace('$', ' ').replace('#', ' ') }

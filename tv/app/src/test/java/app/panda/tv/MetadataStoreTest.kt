@@ -65,6 +65,29 @@ class MetadataStoreTest {
     }
 
     @Test
+    fun `local ql item survives metadata reload so recently watched is not lost`() = runBlocking {
+        val directory = Files.createTempDirectory("panda-tv-local-").toFile()
+        try {
+            val store = MetadataStore(directory)
+            val item = app.panda.tv.model.MediaItem(
+                id = "ql:4f861b6215e702dc",
+                title = "曼 将 宏",
+                type = MediaType.MOVIE,
+                genres = emptyList(),
+                year = 2023,
+            )
+            store.set(listOf(app.panda.tv.data.Normalized(item, item.type.wire)))
+            store.flush()
+            val restored = MetadataStore(directory).get("ql:4f861b6215e702dc")
+            assertEquals("曼 将 宏", restored?.item?.title)
+            assertEquals(MediaType.MOVIE, restored?.item?.type)
+            assertEquals(2023, restored?.item?.year)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `a supported 2501 title library is read in order`() = runBlocking {
         val directory = Files.createTempDirectory("panda-tv-library-").toFile()
         try {

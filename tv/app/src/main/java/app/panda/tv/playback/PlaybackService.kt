@@ -1356,7 +1356,9 @@ class PlaybackService(
         }
         val now = System.currentTimeMillis()
         // A viewer's choice applies to the work, including retries and next-episode preloads.
-        val asked = if (intent != null) from else synchronized(lock) { preferred[item.id] }
+        // 默认夸克（S2 §4.8）：无手选 / 无按片偏好时，有有效转存记录的 ql: 条目默认以夸克网盘为源；
+        // 内置夸克是 manualOnly 源，不给 asked 会被 routeOrder 分组丢弃，导致自动播放在取链前就失败。
+        val asked = if (intent != null) from else (synchronized(lock) { preferred[item.id] } ?: customRoutes?.quarkDefaultSource(item))
         val keep = when {
             asked != null || intent != null || userRetry -> null
             retryFailureKind != null && switchingFrom != null -> switchingFrom.lineKey
@@ -2081,7 +2083,10 @@ class PlaybackService(
         // 默认夸克（S2 §4.8）：有有效转存记录且已登录时，未手选源则默认走 builtin 夸克快路径。
         val from = from ?: customRoutes?.quarkDefaultSource(item)
         // 仅手动源（如内置夸克网盘）不进自动目录缓存：单独命名缓存键，只按该源搜索。
-        val scopedFrom = from?.takeIf { customRoutes?.isManualOnlySource(it) == true }
+        // 线路面板切版本时 from 是版本线路 key（`tvbox:quark/line/<hash>`），要还原到站点 key 再判定手动源，
+        // 否则快路径不会生效，会退化成全源搜索导致切换卡住。
+        val baseFrom = from?.substringBefore("/line/")
+        val scopedFrom = baseFrom?.takeIf { customRoutes?.isManualOnlySource(it) == true }
         val key = workKey(item, hints, version) + if (scopedFrom != null) "|m:$scopedFrom" else ""
         var start = false
         val lookup = synchronized(lock) {
