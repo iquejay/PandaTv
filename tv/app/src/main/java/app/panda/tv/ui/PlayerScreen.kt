@@ -90,8 +90,10 @@ class PlayerScreen(
     private val m = Theme.metrics(ctx)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    /** 短剧本地条目（sl:）不走豆瓣索引，workHints 的 ID 校验会拒绝这类 ID。 */
-    private fun workHintsOf(id: String): WorkHints = if (ShortDramaRoute.isShortDrama(id)) WorkHints() else nav.app.douban.workHints(id)
+    /** 本地条目（sl: 短剧 / ql: 网盘）不走豆瓣索引，workHints 的 ID 校验会拒绝这类 ID。 */
+    private fun workHintsOf(id: String): WorkHints =
+        if (ShortDramaRoute.isShortDrama(id) || nav.app.douban.localItem(id) != null) WorkHints()
+        else nav.app.douban.workHints(id)
     private val root = FrameLayout(ctx).apply {
         setBackgroundColor(Color.BLACK)
         keepScreenOn = true

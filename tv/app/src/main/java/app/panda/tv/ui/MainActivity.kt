@@ -551,8 +551,8 @@ class MainActivity : Activity(), Navigator {
         if (query.isNotEmpty()) openSearchResults(query)
     }
 
-    override fun openSearchResults(query: String) {
-        pushScreen(SearchResultsScreen(this, this, query))
+    override fun openSearchResults(query: String, share: Boolean) {
+        if (share) pushScreen(ShareResultsScreen(this, this, query)) else pushScreen(SearchResultsScreen(this, this, query))
     }
 
     override fun openSettings() {
@@ -641,8 +641,9 @@ class MainActivity : Activity(), Navigator {
                 val preferred = episode ?: history?.episode?.coerceIn(1, 10000) ?: 1
                 val key = if (episode == null) history?.episodeKey else episodeKey
                 val resume = episode == null || restored != null
-                // 短剧本地条目不走豆瓣索引：跳过 Douban workHints（其 ID 校验会拒绝 sl: 前缀）
-                val hints = if (ShortDramaRoute.isShortDrama(id)) WorkHints() else app.douban.workHints(id)
+                // 本地条目（sl: 短剧 / ql: 网盘）不走豆瓣索引：跳过 Douban workHints（其 ID 校验会拒绝这类 ID）
+                val localItem = ShortDramaRoute.isShortDrama(id) || app.douban.localItem(id) != null
+                val hints = if (localItem) WorkHints() else app.douban.workHints(id)
                 val item = app.playback.prepareItem(metadata, preferred, hints, resume = resume, episodeKey = key)
                 val target = if (resume || key != null) Rules.episodeToPlay(item, preferred, key) else preferred
                 coroutineContext.ensureActive()

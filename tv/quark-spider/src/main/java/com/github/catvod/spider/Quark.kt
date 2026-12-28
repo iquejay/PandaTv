@@ -191,6 +191,33 @@ class Quark : Spider() {
                     val fids = c.saveShare(req.optString("shareId"), req.optString("pwd"), req.optString("toPdirFid", "0").ifBlank { "0" })
                     JSONObject().put("ok", true).put("fids", JSONArray(fids))
                 }
+                "sharePreview" -> {
+                    // 只读预览公开分享（S2 / S8）：resourceId（网盘搜索资源号）或 shareId(+pwd)；未确认前不转存。
+                    val resourceId = req.optString("resourceId").trim()
+                    val preview = if (resourceId.isNotEmpty()) c.inspectShareByResource(resourceId)
+                    else c.inspectShareByCode(req.optString("shareId").trim(), req.optString("pwd"))
+                    val eps = JSONArray()
+                    for (e in preview.episodes) {
+                        eps.put(JSONObject().put("label", e.label).put("name", e.fileName))
+                    }
+                    JSONObject()
+                        .put("ok", true)
+                        .put("shareId", preview.shareId)
+                        .put("pwd", preview.pwd)
+                        .put("title", preview.title)
+                        .put("episodes", eps)
+                }
+                "rename" -> {
+                    c.renameFile(req.optString("fid"), req.optString("name"))
+                    JSONObject().put("ok", true)
+                }
+                "remove" -> {
+                    val arr = req.optJSONArray("fids") ?: JSONArray()
+                    val fids = ArrayList<String>(arr.length())
+                    for (i in 0 until arr.length()) arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(fids::add)
+                    c.deleteFiles(fids)
+                    JSONObject().put("ok", true)
+                }
                 else -> return JSONObject().put("ok", false).put("error", "不支持的操作").toString()
             }
         }.fold(

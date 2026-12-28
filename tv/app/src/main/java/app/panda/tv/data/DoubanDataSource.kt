@@ -798,7 +798,19 @@ class DoubanDataSource(
         }
     }
 
+    // ---------------------------------------------------------------- 本地条目（ql: 网盘文件 / sl: 短剧等，不进豆瓣索引）
+
+    /** 取已注册的本地条目；没有返回 null（不请求豆瓣）。 */
+    fun localItem(id: String): MediaItem? = store.get(id)?.item
+
+    /** 注册 / 刷新本地条目（`ql:` 等），写入元数据表并落盘，供历史、继续观看与播放页复用。 */
+    suspend fun putLocalItem(item: MediaItem) {
+        store.set(listOf(Normalized(item, item.type.wire)))
+        runCatching { store.flush() }
+    }
+
     suspend fun subject(id: String): MediaItem {
+        localItem(id)?.let { return it }
         val rawId = Normalize.subjectId(id)
         val (norm, fromListing) = readSubject(rawId)
         currentCoroutineContext().ensureActive()
@@ -808,6 +820,7 @@ class DoubanDataSource(
     }
 
     suspend fun detail(id: String): MediaItem {
+        localItem(id)?.let { return it }
         val rawId = Normalize.subjectId(id)
         while (true) {
         currentCoroutineContext().ensureActive()

@@ -444,6 +444,41 @@ internal class QuarkClient(private val context: Context) {
         return fid
     }
 
+    /** 重命名自己网盘里的文件 / 目录（S2「转存后顶层规范化」与目录单条重命名用）。 */
+    fun renameFile(fid: String, newName: String) {
+        val clean = newName.trim()
+        check(fid.isNotBlank()) { "缺少文件编号" }
+        check(clean.isNotEmpty()) { "名称不能为空" }
+        val body = JSONObject().put("fid", fid).put("file_name", clean).toString()
+        val root = JSONObject(postRaw(withDt("$BASE/file/rename"), exactJson(body), mapOf(
+            "Cookie" to cookie(),
+            "Referer" to "https://pan.quark.cn/",
+            "Origin" to "https://pan.quark.cn",
+            "User-Agent" to UA_BROWSER,
+            "Content-Type" to "application/json",
+        )))
+        check(root.optInt("status") == 200) { root.optString("message").ifBlank { "重命名失败" } }
+    }
+
+    /** 删除自己网盘里的文件 / 目录（只由宿主对转存记录在案的顶层 fid 调用）。 */
+    fun deleteFiles(fids: List<String>) {
+        val list = fids.map { it.trim() }.filter { it.isNotEmpty() }
+        check(list.isNotEmpty()) { "缺少要删除的文件" }
+        val body = JSONObject()
+            .put("fid_list", JSONArray(list))
+            .put("action_type", 2)
+            .put("exclude_fids", JSONArray())
+            .toString()
+        val root = JSONObject(postRaw(withDt("$BASE/file/delete"), exactJson(body), mapOf(
+            "Cookie" to cookie(),
+            "Referer" to "https://pan.quark.cn/",
+            "Origin" to "https://pan.quark.cn",
+            "User-Agent" to UA_BROWSER,
+            "Content-Type" to "application/json",
+        )))
+        check(root.optInt("status") == 200) { root.optString("message").ifBlank { "删除失败" } }
+    }
+
     /**
      * 把公开分享顶层全部文件转存到指定目录 [toPdirFid]（宿主 `saveToPandaTV` 传已算好的分类目录 fid）。
      * 返回转存后的顶层 fid 列表（`save_as_top_fids`）。

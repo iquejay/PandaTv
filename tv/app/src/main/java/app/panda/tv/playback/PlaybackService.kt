@@ -1258,7 +1258,9 @@ class PlaybackService(
         val list = seen.values.toList()
         val selectionKey = "${item.id}:${item.episodeKey(episode) ?: episode}"
         synchronized(lock) {
-            val current = selectedLines[selectionKey]?.takeIf(seen::containsKey) ?: selected[selectionKey]
+            val chosen = selectedLines[selectionKey]?.takeIf(seen::containsKey) ?: selected[selectionKey]
+            // 默认夸克（S2 §4.8）：无手选 / 无按片偏好时，有有效转存记录则面板显示「夸克网盘」为当前源，不抢回手动选择。
+            val current = chosen ?: customRoutes?.quarkDefaultSource(item)?.takeIf(seen::containsKey)
             PlaySources(list, current?.takeIf(seen::containsKey), preferred.containsKey(item.id))
         }
     }
@@ -2063,6 +2065,8 @@ class PlaybackService(
         // 短剧技术预览本地条目（sl:...）：候选直接由条目自带集号构造，不经目录搜索、不进自动选源。
         val shortDrama = ShortDramaRoute.candidate(item)
         if (shortDrama != null) return@withCurrentRoutes CandidateSearch(listOf(shortDrama), version = version)
+        // 默认夸克（S2 §4.8）：有有效转存记录且已登录时，未手选源则默认走 builtin 夸克快路径。
+        val from = from ?: customRoutes?.quarkDefaultSource(item)
         // 仅手动源（如内置夸克网盘）不进自动目录缓存：单独命名缓存键，只按该源搜索。
         val scopedFrom = from?.takeIf { customRoutes?.isManualOnlySource(it) == true }
         val key = workKey(item, hints, version) + if (scopedFrom != null) "|m:$scopedFrom" else ""

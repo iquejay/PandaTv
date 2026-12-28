@@ -95,9 +95,35 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
 
     override fun onDestroy() {
         destroyed = true
+        quarkPanel?.dismiss()
+        quarkPanel = null
         loadJob?.cancel()
         availabilityJob?.cancel()
         scope.cancel()
+    }
+
+    override fun onBackPressed(): Boolean {
+        val panel = quarkPanel
+        if (panel != null && panel.handleBack()) return true
+        return super.onBackPressed()
+    }
+
+    private var quarkPanel: DetailQuarkPanel? = null
+
+    /** 详情页「网盘源 · 夸克」面板（S2）：已转存直读 / 公开分享转存后播放。 */
+    private fun openQuarkPanel(item: MediaItem) {
+        if (quarkPanel != null) return
+        val panel = DetailQuarkPanel(ctx, nav, item) {
+            quarkPanel = null
+            playBtn?.requestFocus() ?: run { backButtonFocus() }
+        }
+        quarkPanel = panel
+        container.addView(panel.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        panel.open()
+    }
+
+    private fun backButtonFocus() {
+        (container.getChildAt(0))?.requestFocus()
     }
 
     private fun load() {
@@ -407,8 +433,15 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         }
         fBtn.tag = "detail-favorite"
         favBtn = fBtn
+        val qBtn = Theme.pillButton(ctx, "网盘源", padH = 16, padV = 10, sp = 14.5f).apply {
+            tag = "detail-quark"
+            setOnClickListener { openQuarkPanel(item) }
+        }
         btnRow.addView(pBtn)
         btnRow.addView(fBtn)
+        btnRow.addView(qBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = Theme.dp(ctx, 14)
+        })
         expandButton?.let { btnRow.addView(it) }
         infoCol.addView(summary)
         heroContent.addView(infoCol)

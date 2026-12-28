@@ -45,6 +45,8 @@ interface CustomRouteResolver {
     fun play(site: TvBoxSite, flag: String, id: String): TvBoxPlayResult
     /** 夸克快路径（§3.5）：按转存记录 / 剧情目录名直接给出 `own:` vod；未命中返回 null（调用方回退插件搜索）。 */
     suspend fun quarkSavedVod(item: MediaItem): TvBoxVod? = null
+    /** 默认夸克路由（S2 §4.8）：条目有有效转存记录且已登录夸克时给 `tvbox:quark`，否则 null（走自动选源）。 */
+    fun quarkDefaultSource(item: MediaItem): String? = null
 }
 
 /**
@@ -327,9 +329,70 @@ class TvBoxManager(
         return TvBoxConfig(sourceUrl = "builtin:shortline", pluginScope = "builtin:shortline", sites = sites)
     }
 
-    // ------------------------------------------------------------------ 夸克转存 / 快路径（S1）
+    // ------------------------------------------------------------------ 夸克转存 / 快路径（S1）+ 网盘分享（S2）
+
+    /** 网盘分享搜索源（WPZSOU，可替换）。 */
+    val shareSearch: ShareSearchSource = WpzSouSearch()
 
     private val quarkTransferStore = QuarkTransferStore(File(baseDir, "quark-transfers.json"))
+
+    /** 转存记录（只读列表，按转存时间倒序）。 */
+    fun transferRecords(): List<QuarkTransferStore.Record> =
+        quarkTransferStore.all().sortedByDescending { it.savedAt }
+
+    fun transferRecord(itemId: String): QuarkTransferStore.Record? = quarkTransferStore.get(itemId)
+
+    /** 只清本机转存记录（不删网盘文件）。 */
+    fun forgetTransfer(itemId: String) = quarkTransferStore.remove(itemId)
+
+    override fun quarkDefaultSource(item: MediaItem): String? {
+        if (cloudStore.get(CloudDriveProvider.QUARK) == null) return null
+        val rec = quarkTransferStore.get(item.id) ?: return null
+        if (rec.topFid.isBlank()) return null
+        return "tvbox:$BUILTIN_QUARK_SITE_KEY"
+    }
+
+    /** 列出自己网盘某目录（S2 我的夸克目录树 / 转存管理用）；失败返回 null。 */
+    suspend fun quarkList(fid: String): List<QuarkDirEntry>? = quarkDirOps.list(fid)
+
+    data class QuarkSharePreview(
+        val shareId: String,
+        val pwd: String,
+        val title: String,
+        val episodes: List<String>,
+    )
+
+    /** 只读预览公开分享（S2 / S8）：不转存、不写记录。resourceId 与 shareId 二选一。 */
+    suspend fun quarkSharePreview(resourceId: String? = null, shareId: String? = null, pwd: String = ""): QuarkSharePreview {
+        val out = quarkAction(
+            Json.stringify(
+                if (!resourceId.isNullOrBlank()) mapOf("op" to "sharePreview", "resourceId" to resourceId)
+                else mapOf("op" to "sharePreview", "shareId" to shareId.orEmpty(), "pwd" to pwd),
+            ),
+        )
+        val eps = Json.list(out["episodes"]).mapNotNull { Json.text(Json.row(it)["label"]) ?: Json.text(Json.row(it)["name"]) }
+        return QuarkSharePreview(
+            shareId = Json.text(out["shareId"]).orEmpty(),
+            pwd = Json.text(out["pwd"]).orEmpty(),
+            title = Json.text(out["title"]).orEmpty(),
+            episodes = eps,
+        )
+    }
+
+    /** 重命名网盘里的文件 / 目录（best-effort：失败返回 false，不抛）。 */
+    suspend fun quarkRename(fid: String, newName: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching { quarkAction(Json.stringify(mapOf("op" to "rename", "fid" to fid, "name" to newName))); true }
+            .onFailure { Log.w(TAG, "[quark] rename fail: ${it.message}") }
+            .getOrDefault(false)
+    }
+
+    /** 删除网盘里的文件 / 目录（只允许对转存记录在案的顶层 fid 调用）。 */
+    suspend fun quarkRemove(fids: List<String>): Boolean = withContext(Dispatchers.IO) {
+        if (fids.isEmpty()) return@withContext false
+        runCatching { quarkAction(Json.stringify(mapOf("op" to "remove", "fids" to fids))); true }
+            .onFailure { Log.w(TAG, "[quark] remove fail: ${it.message}") }
+            .getOrDefault(false)
+    }
 
     private fun builtinQuarkSite(): TvBoxSite =
         runtime.currentConfig()?.sites?.firstOrNull { it.key == BUILTIN_QUARK_SITE_KEY }
@@ -396,10 +459,22 @@ class TvBoxManager(
             val top = fids.firstOrNull() ?: error("转存后未返回文件")
             val children = quarkDirOps.list(top)
             val isDir = fids.size > 1 || !children.isNullOrEmpty()
+            // 转存后 best-effort 规范化顶层名称（§4.10）：失败不影响转存结果，记录仍写原名。
+            var savedName = title
+            QuarkNameNormalizer.normalizedTopName(title, isDir)?.let { target ->
+                val renamed = runCatching {
+                    quarkAction(Json.stringify(mapOf("op" to "rename", "fid" to top, "name" to target)))
+                    true
+                }.getOrDefault(false)
+                if (renamed) {
+                    savedName = target
+                    Log.i(TAG, "[quark] normalized top name '$title' -> '$target'")
+                }
+            }
             val record = QuarkTransferStore.Record(
                 itemId = item?.id ?: "share:$shareId",
                 itemTitle = item?.title ?: title,
-                savedName = title,
+                savedName = savedName,
                 topFid = top,
                 isDir = isDir,
                 hitId = shareId,
@@ -410,6 +485,36 @@ class TvBoxManager(
             Log.i(TAG, "[quark] saveToPandaTV share=$shareId target=${target.label} top=$top dir=$isDir")
             record
         }
+
+    /** 转存公开分享 → 本地条目（S2）：`saveQuarkShare` 成功后返回 `ql:` 条目；调用方注册到元数据表后 `nav.openPlayer(item.id)`。 */
+    data class ShareTransfer(val item: MediaItem, val record: QuarkTransferStore.Record)
+
+    suspend fun transferShare(shareId: String, pwd: String, title: String): ShareTransfer = withContext(Dispatchers.IO) {
+        val clean = title.trim().ifBlank { "未命名" }
+        val display = QuarkNameNormalizer.cleanTitle(clean).ifBlank { clean }
+        val type = when (QuarkSaveLayout.categoryForTitle(clean)) {
+            QuarkSaveLayout.DIR_TV, QuarkSaveLayout.DIR_SHORT -> app.panda.tv.model.MediaType.TV
+            QuarkSaveLayout.DIR_VARIETY -> app.panda.tv.model.MediaType.VARIETY
+            QuarkSaveLayout.DIR_ANIME -> app.panda.tv.model.MediaType.ANIME
+            QuarkSaveLayout.DIR_DOC -> app.panda.tv.model.MediaType.DOC
+            else -> app.panda.tv.model.MediaType.MOVIE
+        }
+        val item = MediaItem(
+            id = localQuarkItemId(shareId, clean),
+            title = display,
+            type = type,
+            genres = emptyList(),
+            year = QuarkNameNormalizer.yearOf(clean),
+        )
+        val record = saveQuarkShare(shareId, pwd, clean, item)
+        ShareTransfer(item, record)
+    }
+
+    /** 转存成功后复用同一 `ql:` 条目（同分享同标题重复转存时幂等）。 */
+    fun localQuarkItemId(shareId: String, title: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest("quark|$shareId|${title.trim()}".toByteArray(Charsets.UTF_8))
+        return "ql:" + digest.take(8).joinToString("") { "%02x".format(it) }
+    }
 
     fun startPairing(provider: CloudDriveProvider? = null) = lanServer.startPairing(provider)
 

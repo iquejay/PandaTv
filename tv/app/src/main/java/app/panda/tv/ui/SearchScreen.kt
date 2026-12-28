@@ -178,6 +178,18 @@ class SearchScreen(ctx: Context, nav: Navigator, initialQuery: String = "") : Sc
         header.addView(Theme.label(ctx, Copy.Search.LABEL, sp = 22f, bold = true), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
             leftMargin = dp(12)
         })
+        // 搜索模式切换（S2 §4.9）：影视（本地标题索引） / 网盘分享（公开分享），两种结果不混排、切换保词。
+        val modeRow = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
+        val videoMode = Theme.pillButton(ctx, "影视", padH = 12, padV = 6, sp = 13f).apply {
+            setOnClickListener { setShareMode(false) }
+        }
+        val shareMode = Theme.pillButton(ctx, "网盘分享", padH = 12, padV = 6, sp = 13f).apply {
+            setOnClickListener { setShareMode(true) }
+        }
+        modeRow.addView(videoMode)
+        modeRow.addView(shareMode, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
+        header.addView(modeRow)
+        styleModes(videoMode, shareMode)
         editor.addView(header, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
         val field = FrameLayout(ctx).apply {
             addView(input, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -294,13 +306,37 @@ class SearchScreen(ctx: Context, nav: Navigator, initialQuery: String = "") : Sc
         }
     }
 
+    private var modeVideoBtn: LinearLayout? = null
+    private var modeShareBtn: LinearLayout? = null
+    private var shareMode = false
+
+    private fun styleModes(video: LinearLayout, share: LinearLayout) {
+        modeVideoBtn = video
+        modeShareBtn = share
+        Theme.setPillSelected(video, !shareMode)
+        Theme.setPillSelected(share, shareMode)
+    }
+
+    private fun setShareMode(share: Boolean) {
+        if (shareMode == share) return
+        shareMode = share
+        modeVideoBtn?.let { Theme.setPillSelected(it, !share) }
+        modeShareBtn?.let { Theme.setPillSelected(it, share) }
+        if (share) {
+            input.hint = "输入片名，找网盘公开分享"
+        } else {
+            input.hint = Copy.Extra.SEARCH_INITIALS_PLACEHOLDER
+        }
+        if (query.isEmpty()) showDiscovery() else suggest(query)
+    }
+
     private fun submit(raw: String) {
-        val term = TitleSearchIndex.queryText(raw).take(100)
+        val term = if (shareMode) raw.trim().take(100) else TitleSearchIndex.queryText(raw).take(100)
         if (term.isEmpty()) {
             focusPad()
             return
         }
-        nav.openSearchResults(term)
+        nav.openSearchResults(term, share = shareMode)
     }
 
     private fun clearWords() {
