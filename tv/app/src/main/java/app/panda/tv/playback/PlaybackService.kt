@@ -69,6 +69,7 @@ data class Episode(
 data class Line(
     val name: String,
     val episodes: List<Episode>,
+    val episodePlan: List<app.panda.tv.model.EpisodeSlot>? = null,
 ) {
     val positionalKeys: List<String> by lazy {
         val labels = episodes.map { episode ->
@@ -531,7 +532,7 @@ object PlaybackMatchers {
             if (episodes.isEmpty()) continue
             val numbered = episodes.all { hasEpisodeNumber(it, episodes.size) }
             if (!numbered) {
-                out.add(Line(line.flag, episodes))
+                out.add(Line(line.flag, episodes, EpisodePlanner.plan(episodes.map { it.title })))
                 continue
             }
             val mirrors = ArrayList<LinkedHashMap<Int, Episode>>()
@@ -541,7 +542,7 @@ object PlaybackMatchers {
                 val mirror = mirrors.firstOrNull { !it.containsKey(episode.number!!) }
                 if (mirror != null) mirror[episode.number!!] = episode else mirrors.add(linkedMapOf(episode.number!! to episode))
             }
-            out.addAll(mirrors.map { Line(line.flag, it.values.toList()) })
+            out.addAll(mirrors.map { Line(line.flag, it.values.toList(), EpisodePlanner.plan(it.values.map { e -> e.title })) })
         }
         return out
     }
@@ -1761,6 +1762,9 @@ class PlaybackService(
                     headers = result.headers,
                     publicMedia = false,
                     mediaHeaderAddress = resolvedUrl,
+                    lineKey = attempt.lineKey,
+                    resolution = result.resolution.takeIf { it.isNotBlank() },
+                    episodePlan = attempt.line.episodePlan,
                 ),
                 CompletableDeferred(Unit),
                 shown = null,

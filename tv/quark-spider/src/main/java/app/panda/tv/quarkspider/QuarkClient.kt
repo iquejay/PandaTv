@@ -32,7 +32,7 @@ internal class QuarkClient(private val context: Context) {
 
     class PlayStream(val url: String, val cookie: String, val resolution: String, val format: String)
 
-    class PlayResult(val url: String, val headers: Map<String, String>, val format: String)
+    class PlayResult(val url: String, val headers: Map<String, String>, val format: String, val resolution: String = "")
 
     class NotLoggedIn : IllegalStateException("请先到云盘页扫码登录夸克网盘")
 
@@ -283,6 +283,7 @@ internal class QuarkClient(private val context: Context) {
                 "User-Agent" to UA_BROWSER,
             ),
             format = format,
+            resolution = stream.resolution,
         )
     }
 
@@ -477,6 +478,26 @@ internal class QuarkClient(private val context: Context) {
             "Content-Type" to "application/json",
         )))
         check(root.optInt("status") == 200) { root.optString("message").ifBlank { "删除失败" } }
+    }
+
+    /** 把自己网盘的文件 / 目录移动到目标目录（S3 §4.11.6 批量移动；只由宿主对转存记录在案项调用）。 */
+    fun moveFiles(fids: List<String>, toPdirFid: String) {
+        val list = fids.map { it.trim() }.filter { it.isNotEmpty() }
+        check(list.isNotEmpty()) { "缺少要移动的文件" }
+        check(toPdirFid.isNotBlank()) { "缺少目标目录" }
+        check(list.none { it == toPdirFid }) { "不能移动到自身" }
+        val body = JSONObject()
+            .put("fid_list", JSONArray(list))
+            .put("to_pdir_fid", toPdirFid)
+            .toString()
+        val root = JSONObject(postRaw(withDt("$BASE/file/move"), exactJson(body), mapOf(
+            "Cookie" to cookie(),
+            "Referer" to "https://pan.quark.cn/",
+            "Origin" to "https://pan.quark.cn",
+            "User-Agent" to UA_BROWSER,
+            "Content-Type" to "application/json",
+        )))
+        check(root.optInt("status") == 200) { root.optString("message").ifBlank { "移动失败" } }
     }
 
     /**

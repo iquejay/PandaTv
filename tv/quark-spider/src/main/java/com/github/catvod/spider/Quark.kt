@@ -150,6 +150,7 @@ class Quark : Spider() {
             .put("url", result.url)
             .put("header", header)
             .put("format", result.format)
+            .put("resolution", result.resolution)
             .toString()
     }
 
@@ -216,6 +217,13 @@ class Quark : Spider() {
                     val fids = ArrayList<String>(arr.length())
                     for (i in 0 until arr.length()) arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(fids::add)
                     c.deleteFiles(fids)
+                    JSONObject().put("ok", true)
+                }
+                "move" -> {
+                    val arr = req.optJSONArray("fids") ?: JSONArray()
+                    val fids = ArrayList<String>(arr.length())
+                    for (i in 0 until arr.length()) arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(fids::add)
+                    c.moveFiles(fids, req.optString("to").trim())
                     JSONObject().put("ok", true)
                 }
                 else -> return JSONObject().put("ok", false).put("error", "不支持的操作").toString()

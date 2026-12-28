@@ -90,6 +90,14 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private var recentAdapter: RecentAdapter? = null
     private var currentKindButton: View? = null
     private var destroyed = false
+    // 批量选择（S3 §4.11.6）：已转存记录按菜单键进入多选。
+    private var selecting = false
+    private val selected = LinkedHashSet<String>()
+    private var moveOverlay: FrameLayout? = null
+    private var moveJob: Job? = null
+    private var moveCurFid: String? = null
+    private val movePath = ArrayList<Pair<String, String>>()
+    private var moveRecords: List<app.panda.tv.tvbox.QuarkTransferStore.Record> = emptyList()
 
     init {
         val header = LinearLayout(ctx).apply {
@@ -129,13 +137,24 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         destroyed = true
         loadJob?.cancel()
         overlayJob?.cancel()
+        moveJob?.cancel()
         scope.cancel()
     }
 
     override fun onBackPressed(): Boolean {
+        if (moveOverlay != null) {
+            moveJob?.cancel()
+            closeMoveOverlay()
+            return true
+        }
         if (shareOverlay != null) {
             overlayJob?.cancel()
             closeShareOverlay()
+            return true
+        }
+        if (selecting) {
+            exitSelection()
+            renderTransfers()
             return true
         }
         return super.onBackPressed()
@@ -417,6 +436,7 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
     private fun showKind(next: ViewKind) {
         kind = next
+        if (next !is ViewKind.Transfers) exitSelection()
         renderLeft()
         loadJob?.cancel()
         contentBox.removeAllViews()
@@ -462,24 +482,113 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         focusFirstContent(grid)
     }
 
+    private fun exitSelection() {
+        selecting = false
+        selected.clear()
+    }
+
+    /** 切换一条记录的勾选并重绘（先算结果再改集合，避免清空后把自身当空集切换）。 */
+    private fun toggleSelected(itemId: String) {
+        val next = app.panda.tv.tvbox.QuarkBatchPolicy.toggle(selected, itemId)
+        selected.clear()
+        selected.addAll(next)
+        renderTransfers()
+    }
+
+    /** 批量动作条（S3 §4.11.6）：仅「删除」「移动」。 */
+    private fun batchBar(records: List<app.panda.tv.tvbox.QuarkTransferStore.Record>): LinearLayout {
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, Theme.dp(ctx, 6), 0, Theme.dp(ctx, 10))
+        }
+        val count = selected.size
+        val deleteBtn = Theme.pillButton(ctx, app.panda.tv.tvbox.QuarkBatchPolicy.actionLabel("删除", count), padH = 16, padV = 8, sp = 14f).apply {
+            isEnabled = count > 0
+            setOnClickListener {
+                if (selected.isEmpty()) return@setOnClickListener
+                val chosen = records.filter { it.itemId in selected }
+                if (chosen.isEmpty()) return@setOnClickListener
+                nav.confirm("删除选中的 ${chosen.size} 条转存记录，并从网盘删除对应文件 / 目录？", "删除", destructive = true) {
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { tvBox.quarkRemove(chosen.map { it.topFid }) }
+                        if (destroyed) return@launch
+                        if (ok) {
+                            chosen.forEach { tvBox.forgetTransfer(it.itemId) }
+                            dirCache.clear()
+                            exitSelection()
+                            nav.toast("已删除 ${chosen.size} 项")
+                            showKind(ViewKind.Transfers)
+                        } else {
+                            nav.toast("删除失败，记录保留，请稍后再试")
+                        }
+                    }
+                }
+            }
+        }
+        val moveBtn = Theme.pillButton(ctx, app.panda.tv.tvbox.QuarkBatchPolicy.actionLabel("移动", count), padH = 16, padV = 8, sp = 14f).apply {
+            isEnabled = count > 0
+            setOnClickListener {
+                if (selected.isEmpty()) return@setOnClickListener
+                openMovePicker(records.filter { it.itemId in selected })
+            }
+        }
+        val cancel = Theme.pillButton(ctx, "取消", quiet = true, padH = 14, padV = 8, sp = 14f).apply {
+            setOnClickListener {
+                exitSelection()
+                renderTransfers()
+            }
+        }
+        row.addView(deleteBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = Theme.dp(ctx, 10) })
+        row.addView(moveBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = Theme.dp(ctx, 10) })
+        row.addView(cancel)
+        return row
+    }
+
     private fun renderTransfers() {
+        // 直接重绘（多选切换 / 批量操作后）时先清空内容区，避免叠层。
+        contentBox.removeAllViews()
         val records = tvBox.transferRecords()
         if (records.isEmpty()) {
+            selecting = false
+            selected.clear()
             contentBox.addView(emptyBox("还没有转存记录", "在详情页或网盘分享结果里转存后会出现在这里，转存容量上限 50 条", "去搜索网盘分享") {
                 nav.openSearch()
             }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             return
         }
+        selected.retainAll(records.map { it.itemId }.toSet())
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(m.pageH, Theme.dp(ctx, 8), m.pageH, Theme.dp(ctx, 20)) }
         val evicted = tvBox.lastEvictedTransfer
         if (evicted != null) tvBox.lastEvictedTransfer = null
-        val hintText = "已转存 ${records.size} 条（上限 50）· 确认键播放 · 长按重命名 · 菜单键删除" +
-            (evicted?.let { " · 已按先进先出清理最早的「${it.take(12)}」" } ?: "")
-        col.addView(Theme.label(ctx, hintText, sp = 12.5f, color = Theme.PAPER_52).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = Theme.dp(ctx, 10)
+        if (selecting) {
+            val selectRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = Theme.dp(ctx, 8) }
             }
-        })
+            selectRow.addView(Theme.label(ctx, "已选 ${selected.size} 项", sp = 15f, color = Theme.BAMBOO_300, bold = true), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val allSelected = selected.size == records.size
+            val toggleAll = Theme.pillButton(ctx, if (allSelected) "取消全选" else "全选", quiet = true, padH = 14, padV = 6, sp = 13.5f).apply {
+                setOnClickListener {
+                    if (allSelected) selected.clear() else selected.addAll(records.map { it.itemId })
+                    renderTransfers()
+                }
+            }
+            selectRow.addView(toggleAll)
+            col.addView(selectRow)
+            col.addView(Theme.label(ctx, "确认键勾选 / 取消勾选 · 返回键退出多选", sp = 12f, color = Theme.PAPER_52).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = Theme.dp(ctx, 8) }
+            })
+        } else {
+            val hintText = "已转存 ${records.size} 条（上限 50）· 确认键播放 · 长按重命名 · 菜单键多选 / 删除" +
+                (evicted?.let { " · 已按先进先出清理最早的「${it.take(12)}」" } ?: "")
+            col.addView(Theme.label(ctx, hintText, sp = 12.5f, color = Theme.PAPER_52).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = Theme.dp(ctx, 10)
+                }
+            })
+        }
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
         var first: View? = null
         for (r in records) {
@@ -488,31 +597,30 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 append(if (r.isDir) "目录" else "单文件")
                 if (r.savedAt > 0) append(" · ").append(fmt.format(Date(r.savedAt)))
             }
-            val row = listRow(r.savedName.ifBlank { r.itemTitle.ifBlank { "未命名" } }, meta) {
-                if (r.itemId.startsWith("db-") || nav.app.douban.localItem(r.itemId) != null) {
+            val mark = if (selecting) (if (r.itemId in selected) "☑ " else "☐ ") else ""
+            val row = listRow(mark + r.savedName.ifBlank { r.itemTitle.ifBlank { "未命名" } }, meta) {
+                if (selecting) {
+                    toggleSelected(r.itemId)
+                } else if (r.itemId.startsWith("db-") || nav.app.douban.localItem(r.itemId) != null) {
                     nav.openPlayer(r.itemId)
                 } else {
                     nav.toast("这条记录还没有对应的本地条目，可在搜索里重新找到它")
                 }
             }
+            if (selecting) row.isSelected = r.itemId in selected
             row.setOnLongClickListener {
-                promptRename(r)
+                if (!selecting) promptRename(r)
                 true
             }
             row.setOnKeyListener { _, keyCode, event ->
                 if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_MENU) {
-                    nav.confirm("删除这条转存记录，并从网盘删除「${r.savedName.take(20)}」？", "删除", destructive = true) {
-                        scope.launch {
-                            val ok = withContext(Dispatchers.IO) { tvBox.quarkRemove(listOf(r.topFid)) }
-                            if (destroyed) return@launch
-                            if (ok) {
-                                tvBox.forgetTransfer(r.itemId)
-                                nav.toast("已删除")
-                                showKind(ViewKind.Transfers)
-                            } else {
-                                nav.toast("删除失败，记录保留，请稍后再试")
-                            }
-                        }
+                    if (selecting) {
+                        toggleSelected(r.itemId)
+                    } else {
+                        selecting = true
+                        selected.clear()
+                        selected.add(r.itemId)
+                        renderTransfers()
                     }
                     true
                 } else false
@@ -520,8 +628,164 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             if (first == null) first = row
             col.addView(row)
         }
+        if (selecting) col.addView(batchBar(records))
         contentBox.addView(scrollWrap(col), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // 多选重绘后焦点回到首行，避免方向键操作时焦点丢失（全选 / 删除 / 移动按上移可达）。
         focusFirstContent(first)
+    }
+
+    // ---------------------------------------------------------------- 批量移动：选择目标目录（S3 §4.11.6）
+
+    private fun openMovePicker(records: List<app.panda.tv.tvbox.QuarkTransferStore.Record>) {
+        if (moveOverlay != null || destroyed || records.isEmpty()) return
+        moveRecords = records
+        moveCurFid = null
+        movePath.clear()
+        val overlay = FrameLayout(ctx).apply {
+            setBackgroundColor(Theme.SCRIM)
+            isClickable = true
+        }
+        moveOverlay = overlay
+        (root.parent as? ViewGroup)?.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        moveJob?.cancel()
+        moveJob = scope.launch {
+            val rootFiles = withContext(Dispatchers.IO) { tvBox.quarkList("0") }
+            if (destroyed || moveOverlay !== overlay) return@launch
+            val root = rootFiles?.let { QuarkSaveLayout.pickRootDir(it) }
+            if (root == null) {
+                closeMoveOverlay()
+                nav.toast("没找到「PandaTV转存」目录，先转存一部影片后再试")
+                return@launch
+            }
+            movePath.add(root.fid to root.name)
+            moveCurFid = root.fid
+            renderMovePicker()
+        }
+    }
+
+    private fun closeMoveOverlay() {
+        val overlay = moveOverlay ?: return
+        moveOverlay = null
+        (overlay.parent as? ViewGroup)?.removeView(overlay)
+        moveRecords = emptyList()
+        moveCurFid = null
+        movePath.clear()
+        val fallback = contentBox.findFocus()
+        fallback?.requestFocus()
+    }
+
+    private fun renderMovePicker() {
+        val overlay = moveOverlay ?: return
+        val fid = moveCurFid ?: return
+        val movingFids = moveRecords.map { it.topFid }
+        val ancestors = movePath.map { it.first }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Theme.box(Theme.INK_900, Theme.LINE_2, radiusDp = 18, ctx = ctx)
+            setPadding(Theme.dp(ctx, 26), Theme.dp(ctx, 20), Theme.dp(ctx, 26), Theme.dp(ctx, 18))
+        }
+        card.addView(Theme.label(ctx, "选择目标目录", sp = 17f, color = Theme.PAPER_100, bold = true))
+        card.addView(Theme.label(ctx, "将 ${moveRecords.size} 项移动到 PandaTV转存 内的目录", sp = 12.5f, color = Theme.PAPER_52).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Theme.dp(ctx, 6) }
+        })
+        card.addView(Theme.label(ctx, movePath.joinToString(" / ") { it.second }, sp = 13.5f, color = Theme.BAMBOO_300, bold = true, maxLines = 2).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = Theme.dp(ctx, 10)
+                bottomMargin = Theme.dp(ctx, 8)
+            }
+        })
+        var first: View? = null
+        val allowedHere = app.panda.tv.tvbox.QuarkBatchPolicy.canMoveTo(fid, ancestors, movingFids)
+        val here = Theme.pillButton(ctx, "移动到当前目录", primary = true, padH = 18, padV = 8, sp = 14f).apply {
+            isEnabled = allowedHere
+            alpha = if (allowedHere) 1f else 0.4f
+            if (allowedHere) {
+                setOnClickListener {
+                    val name = movePath.lastOrNull()?.second ?: "目标目录"
+                    nav.confirm(app.panda.tv.tvbox.QuarkBatchPolicy.confirmMoveText(moveRecords.size, name), "移动") {
+                        performMove(fid, name)
+                    }
+                }
+            }
+        }
+        if (allowedHere) first = here
+        card.addView(here, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = Theme.dp(ctx, 8) })
+        val dirs = dirCache[fid]?.filter { it.dir }?.sortedBy { it.name }
+        if (dirs == null) {
+            card.addView(Theme.label(ctx, "正在读取子目录…", sp = 13f, color = Theme.PAPER_70))
+            moveJob?.cancel()
+            moveJob = scope.launch {
+                val list = withContext(Dispatchers.IO) { tvBox.quarkList(fid) }
+                if (destroyed || moveOverlay !== overlay || moveCurFid != fid) return@launch
+                if (list == null) {
+                    card.addView(Theme.label(ctx, "子目录读取失败，返回键退出", sp = 13f, color = Theme.AMBER_400))
+                } else {
+                    dirCache[fid] = list
+                    renderMovePicker()
+                }
+            }
+        } else {
+            for (d in dirs) {
+                val allowed = app.panda.tv.tvbox.QuarkBatchPolicy.canMoveTo(d.fid, ancestors, movingFids)
+                val row = Theme.pillButton(
+                    ctx,
+                    if (allowed) "▸ ${d.name}" else "▸ ${d.name}（自身或子目录，不可选）",
+                    padH = 14, padV = 7, sp = 13.5f, quiet = true,
+                ).apply {
+                    isEnabled = allowed
+                    alpha = if (allowed) 1f else 0.4f
+                    if (allowed) {
+                        setOnClickListener {
+                            movePath.add(d.fid to d.name)
+                            moveCurFid = d.fid
+                            renderMovePicker()
+                        }
+                    }
+                }
+                card.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Theme.dp(ctx, 4) })
+                if (first == null && allowed) first = row
+            }
+            if (dirs.isEmpty()) {
+                card.addView(Theme.label(ctx, "这里没有子目录，可直接移动到当前目录", sp = 12.5f, color = Theme.PAPER_52))
+            }
+        }
+        if (movePath.size > 1) {
+            val up = Theme.pillButton(ctx, "‹ 上一级", quiet = true, padH = 14, padV = 6, sp = 13f).apply {
+                setOnClickListener {
+                    movePath.removeAt(movePath.lastIndex)
+                    moveCurFid = movePath.lastOrNull()?.first
+                    renderMovePicker()
+                }
+            }
+            card.addView(up, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = Theme.dp(ctx, 8) })
+        }
+        val cancel = Theme.pillButton(ctx, "取消", quiet = true, padH = 14, padV = 6, sp = 13f).apply { setOnClickListener { closeMoveOverlay() } }
+        card.addView(cancel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = Theme.dp(ctx, 8) })
+
+        val scroll = Theme.focusScrollView(ctx).apply {
+            isFocusable = false
+            addView(card, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        overlay.removeAllViews()
+        overlay.addView(scroll, FrameLayout.LayoutParams(minOf(Theme.dp(ctx, 560), m.innerW), Theme.dp(ctx, 600), Gravity.CENTER))
+        (first ?: cancel).post { if (moveOverlay === overlay) (first ?: cancel).requestFocus() }
+    }
+
+    private fun performMove(toFid: String, targetName: String) {
+        val records = moveRecords
+        closeMoveOverlay()
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { tvBox.quarkMove(records.map { it.topFid }, toFid) }
+            if (destroyed) return@launch
+            if (ok) {
+                dirCache.clear()
+                exitSelection()
+                nav.toast("已移动到「$targetName」")
+                showKind(ViewKind.Transfers)
+            } else {
+                nav.toast("移动失败，原位置未改动，请稍后再试")
+            }
+        }
     }
 
     private fun renderDir(dir: ViewKind.Dir) {

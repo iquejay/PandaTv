@@ -423,6 +423,14 @@ class TvBoxManager(
             .getOrDefault(false)
     }
 
+    /** 移动网盘里的文件 / 目录到目标目录（S3 批量移动；只允许在 PandaTV转存 子树内移动，由界面侧校验）。 */
+    suspend fun quarkMove(fids: List<String>, toFid: String): Boolean = withContext(Dispatchers.IO) {
+        if (fids.isEmpty() || toFid.isBlank()) return@withContext false
+        runCatching { quarkAction(Json.stringify(mapOf("op" to "move", "fids" to fids, "to" to toFid))); true }
+            .onFailure { Log.w(TAG, "[quark] move fail: ${it.message}") }
+            .getOrDefault(false)
+    }
+
     private fun builtinQuarkSite(): TvBoxSite =
         runtime.currentConfig()?.sites?.firstOrNull { it.key == BUILTIN_QUARK_SITE_KEY }
             ?: builtinQuarkConfig().sites.first()

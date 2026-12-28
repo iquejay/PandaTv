@@ -790,6 +790,7 @@ internal class TvBoxSpiderRuntime(
                 format = Json.text(root["format"] ?: root["type"]).orEmpty().let {
                     when (it.lowercase()) { "hls", "m3u8", "application/vnd.apple.mpegurl", "application/x-mpegurl" -> "hls"; "mp4", "video/mp4" -> "mp4"; else -> "" }
                 },
+                resolution = Json.text(root["resolution"]).orEmpty().trim(),
             )
         } catch (_: Exception) {
             val cleanFallback = normalizePlayUrl(fallbackUrl, config, proxyId)

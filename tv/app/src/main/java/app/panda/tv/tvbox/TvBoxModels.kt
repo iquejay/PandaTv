@@ -136,6 +136,8 @@ data class TvBoxPlayResult(
     val jx: Boolean = false,
     val danmaku: String = "",
     val format: String = "",
+    /** 插件返回的实际清晰度标签（夸克为 `resolution`，如 super/high/4k），未返回为空。 */
+    val resolution: String = "",
 )
 
 enum class CloudDriveProvider(

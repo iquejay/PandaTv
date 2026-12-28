@@ -30,6 +30,19 @@ enum class Quality(val label: String, val rank: Int) {
     }
 }
 
+data class EpisodeSlot(
+    val number: Int,
+    val label: String,
+    val main: Boolean,
+) {
+    val group: String get() = if (main) GROUP_MAIN else GROUP_EXTRA
+
+    companion object {
+        const val GROUP_MAIN = "正片"
+        const val GROUP_EXTRA = "加更·先导"
+    }
+}
+
 data class Person(
     val name: String,
     val role: String? = null,
@@ -154,6 +167,10 @@ data class Playback(
     val mediaHeaderAddress: String? = null,
     val lineKey: String? = null,
     val drpy: Boolean = false,
+    /** 插件返回的真实清晰度标签（如夸克 `super`/`high`），见 QuarkPlaybackMapper。 */
+    val resolution: String? = null,
+    /** 选集分组（正片 / 加更·先导），为空时按原平铺展示。 */
+    val episodePlan: List<EpisodeSlot>? = null,
 )
 
 data class HistoryEntry(

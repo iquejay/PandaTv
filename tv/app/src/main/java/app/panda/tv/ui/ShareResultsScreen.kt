@@ -17,6 +17,7 @@ import app.panda.tv.model.MediaType
 import app.panda.tv.tvbox.MediaHit
 import app.panda.tv.tvbox.QuarkNameNormalizer
 import app.panda.tv.tvbox.QuarkSaveLayout
+import app.panda.tv.tvbox.ShareFold
 import app.panda.tv.tvbox.ShareHitSort
 import app.panda.tv.tvbox.ShareSort
 import kotlinx.coroutines.CancellationException
@@ -67,8 +68,13 @@ internal class ShareResultsScreen(
     private val grid: androidx.leanback.widget.VerticalGridView
     private val adapter = HitAdapter()
     private var sort: ShareSort = saved?.getString("sort")?.let { runCatching { ShareSort.valueOf(it) }.getOrNull() } ?: ShareSort.GENERAL
+    private var folded: Boolean = saved?.getBoolean("folded") ?: false
     private val hits = ArrayList<MediaHit>()
+    /** 当前展示卡对应的条目（未折叠＝全部；折叠＝每片最高分版本）。 */
+    private val shown = ArrayList<MediaHit>()
+    private val groupsByHit = HashMap<String, ShareFold.Group>()
     private val items = ArrayList<MediaItem>()
+    private var versionOverlay: View? = null
     private val posterByTitle = HashMap<String, String?>()
     private var loadJob: Job? = null
     private var posterJob: Job? = null
@@ -119,6 +125,7 @@ internal class ShareResultsScreen(
         putString("page", "shareResults")
         putString("query", query)
         putString("sort", sort.name)
+        putBoolean("folded", folded)
     }
 
     override fun onDestroy() {
@@ -130,6 +137,7 @@ internal class ShareResultsScreen(
     }
 
     override fun onBackPressed(): Boolean {
+        versionOverlay?.let { closeVersions(); return true }
         previewOverlay?.let { removePreview(); return true }
         return super.onBackPressed()
     }
@@ -180,6 +188,27 @@ internal class ShareResultsScreen(
                 rightMargin = Theme.dp(ctx, 8)
             })
         }
+        // 同片多版本折叠开关（S3 §4.11.3，默认关闭）：置灰不抢焦点，按确认键切换。
+        filters.addView(Theme.label(ctx, "｜", sp = 14f, color = Theme.LINE_2).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(Theme.dp(ctx, 6), 0, Theme.dp(ctx, 8), 0)
+            }
+        })
+        val foldToggle = Theme.optionLabel(ctx, sp = 13.5f).apply {
+            text = if (folded) "同片折叠 开" else "同片折叠 关"
+            isSelected = folded
+            setOnClickListener {
+                folded = !folded
+                text = if (folded) "同片折叠 开" else "同片折叠 关"
+                isSelected = folded
+                setStatusHint(if (folded) "已按片名折叠同片多版本" else "已展开全部版本")
+                renderHits()
+                requestFocus()
+            }
+        }
+        filters.addView(foldToggle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            rightMargin = Theme.dp(ctx, 8)
+        })
         val hint = Theme.label(ctx, "确认键转存并播放 · 菜单键只看内容", sp = 12.5f, color = Theme.PAPER_52)
         filters.addView(hint, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.END
@@ -198,7 +227,10 @@ internal class ShareResultsScreen(
     private fun load() {
         if (loadJob?.isActive == true) return
         posterJob?.cancel()
-        body.removeAllViews()
+        // 只移除状态视图（loading / 空态），保留结果网格：网格在 init 时已加入 body。
+        for (i in body.childCount - 1 downTo 0) if (body.getChildAt(i) !== grid) body.removeViewAt(i)
+        if (grid.parent == null) body.addView(grid, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        grid.visibility = View.GONE
         hintTv = null
         statusOverlay?.let { body.removeView(it) }
         statusOverlay = null
@@ -230,6 +262,7 @@ internal class ShareResultsScreen(
                 ) { nav.back() }
                 return@launch
             }
+            grid.visibility = View.VISIBLE
             renderHits()
             focusFirstCard()
             resolvePostersAsync()
@@ -286,10 +319,20 @@ internal class ShareResultsScreen(
         val sorted = ShareHitSort.apply(hits, sort)
         hits.clear()
         hits.addAll(sorted)
+        shown.clear()
+        groupsByHit.clear()
         items.clear()
-        for (hit in hits) items.add(toMediaItem(hit))
+        if (folded) {
+            for (g in ShareFold.group(sorted)) {
+                shown.add(g.best)
+                for (h in g.hits) groupsByHit[h.id] = g
+            }
+        } else {
+            shown.addAll(sorted)
+        }
+        for (hit in shown) items.add(toMediaItem(hit))
         adapter.notifyDataSetChanged()
-        count.text = "${hits.size} 条"
+        count.text = if (folded && shown.size < hits.size) "${shown.size} 组 · ${hits.size} 条" else "${hits.size} 条"
         grid.scrollToPosition(0)
     }
 
@@ -297,27 +340,31 @@ internal class ShareResultsScreen(
     private fun resolvePostersAsync() {
         posterJob?.cancel()
         posterJob = scope.launch {
-            val pending = hits.map { it.title }.distinct()
-            for (title in pending) {
+            val pending = hits.map { QuarkNameNormalizer.cleanTitle(it.title).ifBlank { it.title } }.distinct()
+            for (clean in pending) {
                 if (destroyed) break
-                val clean = QuarkNameNormalizer.cleanTitle(title).ifBlank { title }
                 if (clean in posterByTitle) continue
+                val sample = hits.firstOrNull { QuarkNameNormalizer.cleanTitle(it.title).ifBlank { it.title } == clean }
                 val poster = runCatching {
-                    val items = nav.app.douban.search(clean)
-                    val year = QuarkNameNormalizer.yearOf(title)
-                    val best = items.firstOrNull { year != null && it.year == year }
-                        ?: items.firstOrNull { it.title.contains(clean) || clean.contains(it.title) }
-                        ?: items.firstOrNull()
+                    val results = nav.app.douban.search(clean)
+                    val year = sample?.let { QuarkNameNormalizer.yearOf(it.title) }
+                    val best = results.firstOrNull { year != null && it.year == year }
+                        ?: results.firstOrNull { it.title.contains(clean) || clean.contains(it.title) }
+                        ?: results.firstOrNull()
                     best?.poster
                 }.getOrNull()
                 posterByTitle[clean] = poster
-                if (poster != null) {
-                    val from = items.indexOfFirst { it.title == clean }
-                    val to = hits.indexOfFirst { QuarkNameNormalizer.cleanTitle(it.title).ifBlank { it.title } == clean }
-                    if (from < 0 && to >= 0) {
-                        items[to] = toMediaItem(hits[to])
-                        adapter.notifyItemChanged(to)
+                if (!destroyed && poster != null) {
+                    var changed = false
+                    for (index in shown.indices) {
+                        val hit = shown[index]
+                        if (QuarkNameNormalizer.cleanTitle(hit.title).ifBlank { hit.title } == clean) {
+                            items[index] = toMediaItem(hit)
+                            adapter.notifyItemChanged(index)
+                            changed = true
+                        }
                     }
+                    if (!changed) continue
                 }
             }
         }
@@ -399,6 +446,57 @@ internal class ShareResultsScreen(
     private fun removePreview() {
         val overlay = previewOverlay ?: return
         previewOverlay = null
+        root.removeView(overlay)
+        back.post { if (!destroyed) grid.requestFocus() }
+    }
+
+    /** 同片折叠时菜单键展开的版本列表（S3 §4.11.3）：按原排序逐个列出，确认后转存该版本并播放。 */
+    private fun showVersions(group: ShareFold.Group) {
+        if (versionOverlay != null || destroyed) return
+        val overlay = FrameLayout(ctx).apply {
+            setBackgroundColor(Theme.SCRIM)
+            isClickable = true
+        }
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Theme.box(Theme.INK_900, Theme.LINE_2, radiusDp = 18, ctx = ctx)
+            setPadding(Theme.dp(ctx, 24), Theme.dp(ctx, 20), Theme.dp(ctx, 24), Theme.dp(ctx, 18))
+            layoutParams = FrameLayout.LayoutParams(minOf(Theme.dp(ctx, 660), m.innerW), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        }
+        box.addView(Theme.label(ctx, "${group.label}", sp = 17f, color = Theme.PAPER_100, bold = true))
+        box.addView(Theme.label(ctx, "按画质分与更新时间排序，确认键转存该版本并播放；返回键收起", sp = 12.5f, color = Theme.PAPER_52).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = Theme.dp(ctx, 6)
+                bottomMargin = Theme.dp(ctx, 8)
+            }
+        })
+        var first: View? = null
+        for ((i, h) in group.hits.withIndex()) {
+            val text = "${i + 1}. ${h.title.take(42)}" + (if (h.size.isNotEmpty()) " · ${h.size}" else "")
+            val row = Theme.pillButton(ctx, text, padH = 14, padV = 8, sp = 13.5f, quiet = true).apply {
+                setOnClickListener {
+                    closeVersions()
+                    transferAndPlay(h)
+                }
+            }
+            box.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = Theme.dp(ctx, 5)
+            })
+            if (first == null) first = row
+        }
+        val cancel = Theme.pillButton(ctx, "返回", padH = 14, padV = 8, sp = 13.5f).apply { setOnClickListener { closeVersions() } }
+        box.addView(cancel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Theme.dp(ctx, 12)
+        })
+        overlay.addView(box)
+        versionOverlay = overlay
+        root.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        first?.post { if (versionOverlay === overlay) first.requestFocus() }
+    }
+
+    private fun closeVersions() {
+        val overlay = versionOverlay ?: return
+        versionOverlay = null
         root.removeView(overlay)
         back.post { if (!destroyed) grid.requestFocus() }
     }
@@ -561,8 +659,10 @@ internal class ShareResultsScreen(
             VH(MediaCardView(ctx, wide = false))
 
         override fun onBindViewHolder(holder: VH, position: Int) {
-            val hit = hits[position]
-            val item = items[position]
+            val hit = shown[position]
+            val group = if (folded) groupsByHit[hit.id] else null
+            val grouped = group != null && group.count > 1
+            val item = if (grouped && group != null) items[position].copy(title = group.label) else items[position]
             val meta = buildString {
                 if (hit.size.isNotEmpty()) append(hit.size)
                 val date = hit.updatedAt.take(10)
@@ -573,10 +673,10 @@ internal class ShareResultsScreen(
                 if (isEmpty()) append("夸克网盘")
             }
             holder.card.bind(nav.app, item, subtitleOverride = meta)
-            holder.card.setOnClickListener { transferAndPlay(hit) }
+            holder.card.setOnClickListener { transferAndPlay(if (grouped && group != null) group.best else hit) }
             holder.card.setOnKeyListener { _, keyCode, event ->
                 if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_MENU) {
-                    showPreview(hit)
+                    if (grouped && group != null) showVersions(group) else showPreview(hit)
                     true
                 } else false
             }

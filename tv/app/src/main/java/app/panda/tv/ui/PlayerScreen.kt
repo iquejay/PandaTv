@@ -35,7 +35,10 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.recyclerview.widget.RecyclerView
 import app.panda.tv.model.Constants
 import app.panda.tv.model.Copy
+import app.panda.tv.model.EpisodeSlot
 import app.panda.tv.model.MediaItem
+import app.panda.tv.playback.EpisodePlanner
+import app.panda.tv.tvbox.QuarkPlaybackMapper
 import app.panda.tv.model.PlaySources
 import app.panda.tv.model.Playback
 import app.panda.tv.model.Quality
@@ -304,6 +307,12 @@ class PlayerScreen(
     private enum class Panel { EPISODES, LINES, QUALITY, SPEED, DANMU }
 
     private var panelMode: Panel? = null
+    private var episodeGroupMain = true
+    private val panelTabs = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        visibility = View.GONE
+        setPadding(Theme.dp(ctx, 16), Theme.dp(ctx, 10), Theme.dp(ctx, 16), 0)
+    }
     private var lastControl: View? = null
     private var consumedConfirmKey: Int? = null
     private var destroyed = false
@@ -683,6 +692,7 @@ class PlayerScreen(
             bottomMargin = Theme.dp(ctx, 13)
         })
         sidePanel.addView(Theme.hairline(ctx), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
+        sidePanel.addView(panelTabs, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val sideListClip = FrameLayout(ctx).apply {
             clipChildren = true
             clipToPadding = true
@@ -1807,7 +1817,14 @@ class PlayerScreen(
             }
             Panel.EPISODES -> {
                 val item = mediaItem ?: return
-                val numbers = Rules.playableEpisodes(item)
+                val all = Rules.playableEpisodes(item)
+                val plan = playbackData?.episodePlan
+                val grouped = EpisodePlanner.groups(plan).size > 1
+                if (grouped) {
+                    episodeGroupMain = EpisodePlanner.groupOf(plan, episode) == EpisodeSlot.GROUP_MAIN
+                }
+                val group = if (episodeGroupMain) EpisodeSlot.GROUP_MAIN else EpisodeSlot.GROUP_EXTRA
+                val numbers = if (grouped) EpisodePlanner.numbers(plan, group, all) else all
                 count = numbers.size
                 selected = numbers.indexOf(episode)
                 title = Copy.Player.EPISODES
@@ -1824,10 +1841,17 @@ class PlayerScreen(
             Panel.LINES -> {
                 val sources = playSources ?: return
                 val current = sources.list.indexOfFirst { it.key == sources.current }
+                val tier = QuarkPlaybackMapper.tierLabel(playbackData?.resolution)
                 count = sources.list.size + 1
                 selected = if (!sources.manual) 0 else if (current >= 0) current + 1 else -1
                 title = Copy.Extra.LINE
-                label = { index -> if (index == 0) Copy.Extra.AUTOMATIC_LINE else sources.list[index - 1].name }
+                label = { index ->
+                    if (index == 0) Copy.Extra.AUTOMATIC_LINE
+                    else {
+                        val option = sources.list[index - 1]
+                        if (tier != null && option.key == sources.current) "${option.name} · $tier" else option.name
+                    }
+                }
                 pick = { index ->
                     if (index != selected || errorBox.visibility == View.VISIBLE) {
                         exoPlayer?.let { if (it.currentPosition > 0L) resumeAtSec = it.currentPosition / 1000.0 }
@@ -1866,10 +1890,41 @@ class PlayerScreen(
         panelScrim.visibility = View.VISIBLE
         sideTitleTv.text = title
         panelCaption.text = when (mode) {
-            Panel.EPISODES -> "${mediaItem?.title.orEmpty()}  ·  共 $count ${mediaItem?.unit ?: "集"}"
+            Panel.EPISODES -> if (EpisodePlanner.groups(playbackData?.episodePlan).size > 1) {
+                "${mediaItem?.title.orEmpty()}  ·  ${if (episodeGroupMain) EpisodeSlot.GROUP_MAIN else EpisodeSlot.GROUP_EXTRA} $count ${mediaItem?.unit ?: "集"}"
+            } else "${mediaItem?.title.orEmpty()}  ·  共 $count ${mediaItem?.unit ?: "集"}"
             Panel.DANMU -> danmu.status
-            Panel.LINES -> playSources?.let { srcs -> srcs.list.firstOrNull { it.key == srcs.current }?.name } ?: titleTv.text
+            Panel.LINES -> {
+                val name = playSources?.let { srcs -> srcs.list.firstOrNull { it.key == srcs.current }?.name } ?: titleTv.text
+                QuarkPlaybackMapper.describe(playbackData?.resolution)?.let { "$name  ·  $it" } ?: name
+            }
             else -> titleTv.text
+        }
+        panelTabs.removeAllViews()
+        panelTabs.visibility = View.GONE
+        if (mode == Panel.EPISODES) {
+            val plan = playbackData?.episodePlan
+            val groups = EpisodePlanner.groups(plan)
+            if (groups.size > 1) {
+                panelTabs.visibility = View.VISIBLE
+                for (g in groups) {
+                    val isMain = g == EpisodeSlot.GROUP_MAIN
+                    val tab = Theme.optionLabel(ctx, sp = 12.5f).apply {
+                        val n = plan?.count { it.group == g } ?: 0
+                        text = if (n > 0) "$g $n" else g
+                        isSelected = isMain == episodeGroupMain
+                        setOnClickListener {
+                            if (isMain != episodeGroupMain) {
+                                episodeGroupMain = isMain
+                                openPanel(Panel.EPISODES, episodesBtn)
+                            }
+                        }
+                    }
+                    panelTabs.addView(tab, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        rightMargin = Theme.dp(ctx, 8)
+                    })
+                }
+            }
         }
         sidePanel.layoutParams = sidePanel.layoutParams.apply {
             width = Theme.dp(ctx, if (mode == Panel.EPISODES) 405 else 356)
