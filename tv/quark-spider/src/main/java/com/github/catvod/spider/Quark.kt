@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import app.panda.tv.quarkspider.QuarkClient
 import app.panda.tv.quarkspider.QuarkCodec
+import app.panda.tv.quarkspider.QuarkVersions
 import com.github.catvod.crawler.Spider
 import org.json.JSONArray
 import org.json.JSONObject
@@ -93,6 +94,23 @@ class Quark : Spider() {
 
     private fun detailOwn(c: QuarkClient, vodId: String): JSONObject? {
         val ref = QuarkCodec.parseOwnId(vodId) ?: return null
+        // 同目录多版本（S3 §4.11.6）：一个电影目录里同时有 4K/1080P/导演剪辑版等版本文件时，
+        // 不拆成多集，而是输出多条线路（flag = quark-<版本>），宿主线路面板按版本切换后重新取链。
+        if (ref.isFolder) {
+            val versions = runCatching { QuarkVersions.detect(c.ownVideoFiles(ref.fid).map { QuarkVersions.File(it.fid, it.name) }) }.getOrNull()
+            if (versions != null && versions.size > 1) {
+                Log.i(TAG, "detail own versions n=${versions.size} labels=${versions.joinToString("/") { it.label }}")
+                val from = versions.joinToString("$$$") { "quark-" + it.label.replace('$', ' ').replace('#', ' ') }
+                val url = versions.joinToString("$$$") { v ->
+                    "正片\$qko|${v.fid}|0|${QuarkCodec.b64UrlEncode(v.fileName)}"
+                }
+                return JSONObject()
+                    .put("vod_id", vodId)
+                    .put("vod_name", ref.name)
+                    .put("vod_play_from", from)
+                    .put("vod_play_url", url)
+            }
+        }
         val inspected = runCatching { c.inspectOwn(ref.fid, ref.name, ref.isFolder) }.getOrElse {
             Log.w(TAG, "detail own failed: ${it.message}")
             return null

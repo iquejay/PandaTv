@@ -1252,7 +1252,12 @@ class PlaybackService(
         for (a in attempts) {
             val multiple = flags.getValue(a.source.key).size > 1
             val key = if (multiple) a.lineKey else a.source.key
-            if (!seen.containsKey(key)) seen[key] = SourceOption(key, if (multiple) "${a.source.name} / ${a.line.name.ifEmpty { "默认" }}" else a.source.name)
+            if (!seen.containsKey(key)) {
+                // 内置夸克同目录多版本（S3 §4.11.6）：插件用 `quark-<版本>` 作线路 flag，面板只显示版本名。
+                val raw = a.line.name.ifEmpty { "默认" }
+                val lineLabel = if (a.source.key.endsWith(":${app.panda.tv.tvbox.BUILTIN_QUARK_SITE_KEY}") && raw.startsWith("quark-")) raw.removePrefix("quark-") else raw
+                seen[key] = SourceOption(key, if (multiple) "${a.source.name} / $lineLabel" else a.source.name)
+            }
         }
         // 仅手动源（如内置夸克网盘）：不出现在自动候选里，只在线路面板作为固定手动项出现。
         for ((key, name) in customRoutes?.manualOnlySources().orEmpty()) if (!seen.containsKey(key)) seen[key] = SourceOption(key, name)
@@ -1261,7 +1266,11 @@ class PlaybackService(
         synchronized(lock) {
             val chosen = selectedLines[selectionKey]?.takeIf(seen::containsKey) ?: selected[selectionKey]
             // 默认夸克（S2 §4.8）：无手选 / 无按片偏好时，有有效转存记录则面板显示「夸克网盘」为当前源，不抢回手动选择。
-            val current = chosen ?: customRoutes?.quarkDefaultSource(item)?.takeIf(seen::containsKey)
+            // 多版本时 seen 里是各版本线路 key（`tvbox:quark/line/<hash>`），取第一个（清晰度最高）作为默认当前版本。
+            val quarkDefault = customRoutes?.quarkDefaultSource(item)?.let { q ->
+                if (seen.containsKey(q)) q else seen.keys.firstOrNull { it.startsWith("$q/line/") }
+            }
+            val current = chosen ?: quarkDefault?.takeIf(seen::containsKey)
             PlaySources(list, current?.takeIf(seen::containsKey), preferred.containsKey(item.id))
         }
     }

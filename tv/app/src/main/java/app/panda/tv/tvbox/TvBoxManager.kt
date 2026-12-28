@@ -374,6 +374,14 @@ class TvBoxManager(
     /** 只清本机转存记录（不删网盘文件）。 */
     fun forgetTransfer(itemId: String) = quarkTransferStore.remove(itemId)
 
+    /** 批量删除网盘文件 / 目录后，清掉这些 fid 对应的本机转存记录（只动 savedAt>0 的记录）；返回清掉的条数。 */
+    fun forgetTransfersByFids(fids: Collection<String>): Int {
+        val set = fids.toSet()
+        val hits = quarkTransferStore.all().filter { it.savedAt > 0 && it.topFid in set }
+        hits.forEach { quarkTransferStore.remove(it.itemId) }
+        return hits.size
+    }
+
     override fun quarkDefaultSource(item: MediaItem): String? {
         if (cloudStore.get(CloudDriveProvider.QUARK) == null) return null
         val rec = quarkTransferStore.get(item.id) ?: return null
