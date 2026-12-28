@@ -20,6 +20,7 @@ object Copy {
     object Nav {
         const val HOME = "首页"
         const val CHANNELS = "频道"
+        const val SHORT_DRAMA = "短剧"
         const val TV = "剧集"
         const val MOVIE = "电影"
         const val VARIETY = "综艺"

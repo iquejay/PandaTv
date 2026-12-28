@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- node-bridge 声明 minSdk 24：仅 Android 7.0+ 启用本机直连 A；更低版本由 TvBoxManager 不注册 A（互备链自动降级到 B）。 -->
+    <uses-sdk tools:overrideLibrary="org.fellow99.nodebridge,org.fellow99.noderuntime" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

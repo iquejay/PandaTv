@@ -19,6 +19,7 @@ import app.panda.tv.tvbox.BUILTIN_DRPY_ID
 import app.panda.tv.tvbox.BUNDLED_DRPY_JS_API
 import app.panda.tv.tvbox.CloudDriveProvider
 import app.panda.tv.tvbox.CustomRouteResolver
+import app.panda.tv.shortline.ShortDramaRoute
 import app.panda.tv.tvbox.BUILTIN_QUARK_SITE_KEY
 import app.panda.tv.tvbox.TvBoxConfig
 import app.panda.tv.tvbox.TvBoxSite
@@ -1383,7 +1384,12 @@ class PlaybackService(
         fun inRouteOrder(list: List<Attempt>): List<List<Attempt>> {
             if (asked != null || routeOrder == null) return listOf(list)
             val groups = list.groupBy { routeIdOf(it.source.key) }
-            return routeOrder.mapNotNull(groups::get)
+            val ordered = routeOrder.mapNotNull(groups::get).toMutableList()
+            // 短剧技术预览线路（source key 不属任何 TVBox 线路，routeIdOf = null）始终保留：
+            // 关闭「内置线路」只用自定义 TVBox 线路时，短剧本地条目仍应可播。
+            val local = groups[null] ?: return ordered
+            if (ordered.none { it === local }) ordered.add(local)
+            return ordered
         }
 
         val failed = HashMap<Attempt, Throwable>()
@@ -1727,6 +1733,7 @@ class PlaybackService(
         if (episode.tvBoxSiteKey != null && customRoutes != null) {
             val cfg = customRoutes.loadActiveConfig() ?: throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
             val site = cfg.sites.firstOrNull { it.key == episode.tvBoxSiteKey }
+                ?: ShortDramaRoute.siteFallback(episode.tvBoxSiteKey)
                 ?: throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
             val result = withContext(Dispatchers.IO) {
                 customRoutes.play(site, episode.tvBoxPlayFlag.orEmpty(), episode.tvBoxRawId ?: episode.url)
@@ -2053,6 +2060,9 @@ class PlaybackService(
     }
 
     private suspend fun candidates(item: MediaItem, hints: WorkHints, complete: Boolean, preview: Boolean = false, from: String? = null): CandidateSearch = withCurrentRoutes { version ->
+        // 短剧技术预览本地条目（sl:...）：候选直接由条目自带集号构造，不经目录搜索、不进自动选源。
+        val shortDrama = ShortDramaRoute.candidate(item)
+        if (shortDrama != null) return@withCurrentRoutes CandidateSearch(listOf(shortDrama), version = version)
         // 仅手动源（如内置夸克网盘）不进自动目录缓存：单独命名缓存键，只按该源搜索。
         val scopedFrom = from?.takeIf { customRoutes?.isManualOnlySource(it) == true }
         val key = workKey(item, hints, version) + if (scopedFrom != null) "|m:$scopedFrom" else ""

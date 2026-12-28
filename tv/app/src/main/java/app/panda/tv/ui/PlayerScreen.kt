@@ -43,6 +43,8 @@ import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
 import app.panda.tv.playback.PandaMediaDataSource
 import app.panda.tv.playback.PublicMediaScope
+import app.panda.tv.playback.WorkHints
+import app.panda.tv.shortline.ShortDramaRoute
 import app.panda.tv.playback.ChapterHistory
 import app.panda.tv.playback.ChapterMarks
 import app.panda.tv.playback.BufferRules
@@ -87,6 +89,9 @@ class PlayerScreen(
 
     private val m = Theme.metrics(ctx)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** 短剧本地条目（sl:）不走豆瓣索引，workHints 的 ID 校验会拒绝这类 ID。 */
+    private fun workHintsOf(id: String): WorkHints = if (ShortDramaRoute.isShortDrama(id)) WorkHints() else nav.app.douban.workHints(id)
     private val root = FrameLayout(ctx).apply {
         setBackgroundColor(Color.BLACK)
         keepScreenOn = true
@@ -952,7 +957,7 @@ class PlayerScreen(
                 val dataSource = nav.app.douban
                 val playbackService = nav.app.playback
                 val (resolved, hints) = awaitScreenRequest(scope, timeoutMs = 40_000L) {
-                    val workHints = dataSource.workHints(item.id)
+                    val workHints = workHintsOf(item.id)
                     var candidate: Playback? = null
                     var lastError: Throwable? = null
                     val maxTries = if (retry || fromSource != null || automatic) 1 else 3
@@ -1051,7 +1056,7 @@ class PlayerScreen(
                         playSources = PlaySources(emptyList(), manual = true)
                     }
                     val changeLine = showError(t)
-                    val hints = nav.app.douban.workHints(item.id)
+                    val hints = workHintsOf(item.id)
                     for (complete in listOf(false, true)) {
                         val sources = runCatching { nav.app.playback.sources(item, targetEpisode, hints, complete) }.getOrNull()
                         coroutineContext.ensureActive()
@@ -1381,7 +1386,7 @@ class PlayerScreen(
                             val targetQuality = quality
                             preloadJob = scope.launch(Dispatchers.IO) {
                                 runCatching {
-                                    nav.app.playback.resolve(item, targetEpisode, targetQuality, hints = nav.app.douban.workHints(item.id))
+                                    nav.app.playback.resolve(item, targetEpisode, targetQuality, hints = workHintsOf(item.id))
                                 }
                             }
                         }

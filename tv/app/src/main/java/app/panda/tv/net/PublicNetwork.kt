@@ -142,6 +142,56 @@ object PublicNetwork {
         return uri
     }
 
+    /** 本机短剧线路媒体代理：仅 `http://127.0.0.1:<port>/proxy?t=...`（见 ShortLineLocalMediaServer）。 */
+    fun isLoopbackProxy(raw: String): Boolean {
+        val uri = try { URI(raw.trim()) } catch (_: Exception) { return false }
+        if (!"http".equals(uri.scheme, ignoreCase = true)) return false
+        val host = uri.host?.lowercase(Locale.US) ?: return false
+        return host == "127.0.0.1" && uri.port in 1..65535 && uri.path == "/proxy" && !uri.query.isNullOrEmpty()
+    }
+
+    /** 访问本机回环代理（不做公网 DNS/地址校验，不跟随重定向）；调用前必须用 isLoopbackProxy 确认。 */
+    fun openLoopbackProxy(
+        rawUrl: String,
+        headers: Map<String, String> = emptyMap(),
+        connectTimeoutMs: Int = 8000,
+        readTimeoutMs: Int = 12000,
+    ): PublicResponse {
+        if (!isLoopbackProxy(rawUrl)) throw PublicNetworkException(NOT_PUBLIC)
+        val uri = URI(rawUrl.trim())
+        val conn = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = false
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            setRequestProperty("Accept-Encoding", "identity")
+            for ((k, v) in headers) setRequestProperty(k, v)
+        }
+        val status = try {
+            conn.responseCode
+        } catch (e: Exception) {
+            conn.disconnect()
+            val msg = if (e.message?.contains("timed out", ignoreCase = true) == true) "片源响应超时" else "网络请求失败或超时"
+            throw PublicNetworkException(msg, e)
+        }
+        val stream = try {
+            if (status in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+        } catch (_: Exception) {
+            conn.errorStream ?: ByteArrayInputStreamEmpty
+        }
+        val len = conn.getHeaderField("Content-Length")?.trim()?.toLongOrNull() ?: -1L
+        return PublicResponse(
+            statusCode = status,
+            finalUrl = uri.toString(),
+            contentType = conn.contentType ?: "",
+            contentLength = len,
+            contentRange = conn.getHeaderField("Content-Range"),
+            acceptRanges = conn.getHeaderField("Accept-Ranges"),
+            stream = stream,
+            connection = conn,
+        )
+    }
+
     fun resolveUrl(base: String, location: String): String {
         val clean = location.trim()
         val withScheme = if (clean.startsWith("//")) {

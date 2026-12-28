@@ -2,6 +2,7 @@ package app.panda.tv.shortline
 
 import android.util.Log
 import app.panda.tv.model.Json
+import app.panda.tv.model.MediaItem
 import app.panda.tv.tvbox.TvBoxSite
 
 /**
@@ -26,7 +27,14 @@ class ShortLineRuntime(
         persist = { saveHealth(it) },
     )
 
+    init {
+        // 恢复用户上次手动选择的红果线路（只恢复偏好，不恢复状态：状态由持久化的健康记录决定）。
+        prefs?.getString(PREF_PREFERRED, null)?.let { ShortLineKey.fromKey(it) }?.let { failover.selectPreferred(it) }
+    }
+
     fun failover(): ShortLineFailover = failover
+
+    fun preferredKey(): ShortLineKey = failover.preferred
 
     fun sourceAvailable(key: ShortLineKey): Boolean = when {
         key.requiresConfig -> configStore.isConfigured(key)
@@ -57,8 +65,23 @@ class ShortLineRuntime(
             )
         }
 
-    /** 手动选择某条红果线路为偏好（面板 OK）。 */
-    fun selectPreferred(key: ShortLineKey) = failover.selectPreferred(key)
+    /** 手动选择某条红果线路为偏好（面板 OK）：立即持久化。 */
+    fun selectPreferred(key: ShortLineKey) {
+        failover.selectPreferred(key)
+        runCatching { prefs?.edit()?.putString(PREF_PREFERRED, failover.preferred.key)?.apply() }
+    }
+
+    /** 本地短剧条目 id → MediaItem（播放页恢复 / 非海报墙进入时按远端 id 重新取详情）。 */
+    suspend fun detailItem(itemId: String): MediaItem? {
+        val origin = ShortLineKey.fromKey(itemId.removePrefix("sl:").substringBefore('|')) ?: return null
+        val remoteId = ShortLineProtocol.decodeRemoteId(itemId) ?: return null
+        val source = sourceFor(origin) ?: activeKey()?.let { sourceFor(it) } ?: return null
+        val detail = runCatching { source.detail(remoteId) }.getOrNull() ?: return null
+        return ShortDramaRoute.toMediaItem(
+            origin,
+            ShortLineItem(id = remoteId, title = detail.title, cover = detail.cover, episodes = detail.episodes.size),
+        )
+    }
 
     /** 自建线路地址变更：写配置并清该线路状态（退避 / 失败计数），下次探测定胜负。 */
     fun updateBaseUrl(key: ShortLineKey, baseUrl: String) {
@@ -124,5 +147,6 @@ class ShortLineRuntime(
     private companion object {
         const val TAG = "PandaTV"
         const val PREF_HEALTH = "shortline_health_v1"
+        const val PREF_PREFERRED = "shortline_preferred_v1"
     }
 }

@@ -218,5 +218,10 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     implementation("org.slf4j:slf4j-api:1.7.36")
     implementation("org.brotli:dec:0.1.2")
+    // 短剧技术预览线路（§4.12）：A = hongguo-web 内核 + node-bridge/node-runtime（仅 arm64-v8a）；
+    // B = openhongguo 原生 SDK。两条均内置、零配置，由 ShortLineRuntime 统一装配。
+    implementation("io.github.fellow99:node-bridge:0.2.0")
+    runtimeOnly("io.github.fellow99:node-runtime:24.22.1")
+    implementation("io.github.beilunyang:openhongguo:0.4.2")
     testImplementation("junit:junit:4.13.2")
 }

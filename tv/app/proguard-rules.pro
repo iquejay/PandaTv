@@ -52,3 +52,10 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+
+
+# 短剧技术预览线路：node-bridge 反射调用 + openhongguo gomobile 绑定类。
+-keep class org.fellow99.nodebridge.** { *; }
+-keep class dev.openhongguo.** { *; }
+-dontwarn org.fellow99.nodebridge.**
+-dontwarn dev.openhongguo.**

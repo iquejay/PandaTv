@@ -30,6 +30,7 @@ interface Navigator {
     fun openPerson(id: String, nameHint: String? = null, photoHint: String? = null)
     fun openPlayer(id: String, episode: Int? = null, episodeKey: String? = null)
     fun openLive()
+    fun openShortDrama()
     fun openLivePlayer(channelId: String? = null, replay: LiveProgramme? = null)
     fun back()
     fun toast(text: String)

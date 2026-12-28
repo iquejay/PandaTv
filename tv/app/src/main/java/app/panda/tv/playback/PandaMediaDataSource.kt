@@ -41,7 +41,9 @@ class PandaMediaDataSource(
 
     override fun open(dataSpec: DataSpec): Long {
         val rawUrl = dataSpec.uri.toString()
-        val url = try {
+        // 短剧本机线路的媒体代理走回环地址，只放行该精确形态（127.0.0.1/proxy?t=），不参与公网校验与预热缓存。
+        val loopback = PublicNetwork.isLoopbackProxy(rawUrl)
+        val url = if (loopback) rawUrl else try {
             PublicNetwork.validatePublicUrl(rawUrl).toString()
         } catch (e: Exception) {
             throw IOException(e.message ?: "不支持的播放地址", e)
@@ -49,9 +51,9 @@ class PandaMediaDataSource(
 
         transferInitializing(dataSpec)
         val fullRequest = dataSpec.position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong()
-        val ctx = cache.sourceFor(url, scope)
+        val ctx = if (loopback) null else cache.sourceFor(url, scope)
 
-        if (fullRequest) {
+        if (fullRequest && !loopback) {
             val warmed = cache.getWarmed(url, evictIfLargeSegment = true, scope = scope)
             if (warmed != null) {
                 activeUri = Uri.parse(warmed.finalUrl)
@@ -82,13 +84,22 @@ class PandaMediaDataSource(
             reqHeaders["Range"] = "bytes=${dataSpec.position}-$end"
         }
 
-        val resp = PublicNetwork.openPublic(
-            rawUrl = url,
-            method = "GET",
-            headers = reqHeaders,
-            connectTimeoutMs = 10000,
-            readTimeoutMs = 20000,
-        )
+        val resp = if (loopback) {
+            PublicNetwork.openLoopbackProxy(
+                rawUrl = rawUrl,
+                headers = reqHeaders,
+                connectTimeoutMs = 10000,
+                readTimeoutMs = 20000,
+            )
+        } else {
+            PublicNetwork.openPublic(
+                rawUrl = url,
+                method = "GET",
+                headers = reqHeaders,
+                connectTimeoutMs = 10000,
+                readTimeoutMs = 20000,
+            )
+        }
         if (resp.statusCode !in 200..299) {
             val code = resp.statusCode
             resp.close()

@@ -10,7 +10,11 @@ import app.panda.tv.net.PublicNetwork
 import app.panda.tv.playback.RemoteManifest
 import app.panda.tv.shortline.ShortLineConfigStore
 import app.panda.tv.shortline.ShortLineKey
+import app.panda.tv.shortline.ShortLineLocalKernel
+import app.panda.tv.shortline.ShortLineLocalMediaServer
+import app.panda.tv.shortline.ShortLineLocalSdk
 import app.panda.tv.shortline.ShortLineRuntime
+import app.panda.tv.shortline.ShortLineSource
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -288,8 +292,22 @@ class TvBoxManager(
     // ------------------------------------------------------------------ 短剧技术预览线路（S4 线路框架）
 
     private val shortLinePrefs by lazy { appContext.getSharedPreferences("shortline", Context.MODE_PRIVATE) }
+    private val shortLineMedia by lazy { ShortLineLocalMediaServer() }
+    private val shortLineKernel by lazy { ShortLineLocalKernel(appContext, shortLineMedia) }
+    private val shortLineSdk by lazy { ShortLineLocalSdk(appContext, shortLineMedia) }
     private val shortLineRuntime by lazy {
-        ShortLineRuntime(ShortLineConfigStore(shortLinePrefs), shortLinePrefs)
+        ShortLineRuntime(
+            configStore = ShortLineConfigStore(shortLinePrefs),
+            prefs = shortLinePrefs,
+            localSource = { key ->
+                when (key) {
+                    // node-bridge 需 Android 7.0+（API 24）：更低版本不注册 A，互备链自动降级为 B 起。
+                    ShortLineKey.LOCAL_A -> if (android.os.Build.VERSION.SDK_INT >= 24) shortLineKernel else null
+                    ShortLineKey.LOCAL_B -> shortLineSdk
+                    else -> null
+                } as ShortLineSource?
+            },
+        )
     }
 
     fun shortLine(): ShortLineRuntime = shortLineRuntime

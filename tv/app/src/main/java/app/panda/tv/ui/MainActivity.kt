@@ -19,6 +19,9 @@ import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
 import app.panda.tv.model.TvFontSize
 import app.panda.tv.model.UserState
+import app.panda.tv.playback.WorkHints
+import app.panda.tv.shortline.ShortDramaCatalog
+import app.panda.tv.shortline.ShortDramaRoute
 import app.panda.tv.tvbox.LiveProgramme
 import app.panda.tv.tvbox.TvBoxRemoteEvent
 import kotlinx.coroutines.CancellationException
@@ -180,6 +183,7 @@ class MainActivity : Activity(), Navigator {
                 i == 0 && key == "home" -> replaceRoot(key) { HomeScreen(this, this, route) }
                 i == 0 && key == "me" -> replaceRoot(key) { MeScreen(this, this, route.getString("tab")) }
                 i == 0 && key == "live" -> replaceRoot("live") { LiveScreen(this, this, route) }
+                i == 0 && key == "shortdrama" -> replaceRoot("shortdrama") { ShortDramaScreen(this, this) }
                 i == 0 -> return false
                 key == "detail" -> pushScreen(DetailScreen(this, this, route.getString("id") ?: break, route))
                 key == "person" -> openPerson(route.getString("id") ?: break, route.getString("name"), route.getString("photo"))
@@ -398,6 +402,7 @@ class MainActivity : Activity(), Navigator {
 
         addTab("home", Copy.Nav.HOME) { openHome() }
         addTab("channels", Copy.Nav.CHANNELS) { showChannels() }
+        addTab("shortdrama", Copy.Nav.SHORT_DRAMA) { openShortDrama() }
         addTab("live", Copy.Nav.LIVE) { openLive() }
         addTab("me", Copy.Nav.ME, last = true) { openMe() }
         bar.addView(navDock)
@@ -526,6 +531,10 @@ class MainActivity : Activity(), Navigator {
         replaceRoot("me") { MeScreen(this, this) }
     }
 
+    override fun openShortDrama() {
+        replaceRoot("shortdrama") { ShortDramaScreen(this, this) }
+    }
+
     override fun openLive() {
         replaceRoot("live") { LiveScreen(this, this) }
     }
@@ -620,12 +629,21 @@ class MainActivity : Activity(), Navigator {
         cancel.requestFocus()
         playerCheckJob = scope.launch {
             try {
-                val metadata = awaitScreenRequest(scope, timeoutMs = 22_000L) { app.douban.subject(id) }
+                // 短剧技术预览条目（sl:...）不入豆瓣索引：从本地条目表 / 当前线路详情取元数据，其余仍走豆瓣。
+                val metadata = if (ShortDramaRoute.isShortDrama(id)) {
+                    ShortDramaCatalog.find(id)
+                        ?: awaitScreenRequest(scope, timeoutMs = 22_000L) { app.tvBox.shortLine().detailItem(id) }
+                        ?: throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
+                } else {
+                    awaitScreenRequest(scope, timeoutMs = 22_000L) { app.douban.subject(id) }
+                }
                 val history = app.userStore.get().history.firstOrNull { it.id == id }
                 val preferred = episode ?: history?.episode?.coerceIn(1, 10000) ?: 1
                 val key = if (episode == null) history?.episodeKey else episodeKey
                 val resume = episode == null || restored != null
-                val item = app.playback.prepareItem(metadata, preferred, app.douban.workHints(id), resume = resume, episodeKey = key)
+                // 短剧本地条目不走豆瓣索引：跳过 Douban workHints（其 ID 校验会拒绝 sl: 前缀）
+                val hints = if (ShortDramaRoute.isShortDrama(id)) WorkHints() else app.douban.workHints(id)
+                val item = app.playback.prepareItem(metadata, preferred, hints, resume = resume, episodeKey = key)
                 val target = if (resume || key != null) Rules.episodeToPlay(item, preferred, key) else preferred
                 coroutineContext.ensureActive()
                 if (generation != playerCheckGeneration || stack.lastOrNull() !== origin) return@launch
