@@ -48,6 +48,9 @@ class ShortLineRuntime(
 
     fun status(key: ShortLineKey): ShortLineStatus = failover.status(key)
 
+    /** 自建线路当前配置的地址（未配置为空串）。 */
+    fun baseUrl(key: ShortLineKey): String = if (key.requiresConfig) configStore.baseUrl(key).orEmpty() else ""
+
     fun activeKey(): ShortLineKey? = failover.activeKey()
 
     /** 生效的 TvBoxSite 列表（运行时并入 `TvBoxConfig.sites`；`manualOnly` + 不进自动选源）。未接入 / 未配置的线路不注册。 */

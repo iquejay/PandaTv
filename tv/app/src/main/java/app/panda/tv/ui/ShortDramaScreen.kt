@@ -7,10 +7,14 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import app.panda.tv.model.MediaItem
+import app.panda.tv.model.MediaType
+import app.panda.tv.tvbox.MediaHit
+import app.panda.tv.tvbox.QrCodeRenderer
 import app.panda.tv.shortline.ShortDramaCatalog
 import app.panda.tv.shortline.ShortDramaRoute
 import app.panda.tv.shortline.ShortLineKey
@@ -21,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -85,6 +90,9 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private var destroyed = false
     private var panel: View? = null
     private val panelStatus = LinkedHashMap<ShortLineKey, TextView>()
+    private var sourceMode = MODE_LINE
+    private var qrOverlay: View? = null
+    private val shareItems = HashMap<String, MediaHit>()
 
     override val view: View get() = root
 
@@ -123,6 +131,10 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
 
     override fun onBackPressed(): Boolean {
+        if (qrOverlay != null) {
+            closeQr()
+            return true
+        }
         if (panel != null) {
             closePanel()
             return true
@@ -143,7 +155,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
 
     private fun refreshHeader() {
-        redChip.visibility = if (runtime.activeKey() != null) View.VISIBLE else View.GONE
+        redChip.visibility = if (sourceMode == MODE_LINE && runtime.activeKey() != null) View.VISIBLE else View.GONE
     }
 
     private fun probeAndLoad() {
@@ -165,14 +177,37 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         loadJob?.cancel()
         loadJob = scope.launch {
             try {
-                val key = runtime.activeKey() ?: runtime.preferredKey()
-                val source = runtime.sourceFor(key)
-                val list = if (source == null) emptyList() else withContext(Dispatchers.IO) {
-                    runCatching { source.search(WALL_KEYWORD, 1) }.getOrNull().orEmpty()
+                val mapped: List<MediaItem> = when (sourceMode) {
+                    MODE_QUARK -> withContext(Dispatchers.IO) {
+                        nav.app.tvBox.transferRecords().map { r ->
+                            MediaItem(
+                                id = r.itemId,
+                                title = r.itemTitle.ifBlank { r.savedName }.ifBlank { "未命名" },
+                                type = MediaType.TV,
+                                genres = emptyList(),
+                                year = null,
+                            )
+                        }
+                    }
+                    MODE_SHARE -> {
+                        val hits = withContext(Dispatchers.IO) {
+                            runCatching { nav.app.tvBox.shareSearch.search(WALL_KEYWORD, 1).getOrNull() }.getOrNull().orEmpty()
+                        }
+                        shareItems.clear()
+                        hits.forEach { hit -> shareItems["share-tmp:${hit.id}"] = hit }
+                        hits.map { hit -> MediaItem(id = "share-tmp:${hit.id}", title = hit.title, type = MediaType.TV, genres = emptyList(), year = null) }
+                    }
+                    else -> {
+                        val key = runtime.activeKey() ?: runtime.preferredKey()
+                        val source = runtime.sourceFor(key)
+                        val list = if (source == null) emptyList() else withContext(Dispatchers.IO) {
+                            runCatching { source.search(WALL_KEYWORD, 1) }.getOrNull().orEmpty()
+                        }
+                        list.map { ShortDramaRoute.toMediaItem(key, it) }
+                    }
                 }
                 if (destroyed) return@launch
-                val mapped = list.map { ShortDramaRoute.toMediaItem(key, it) }
-                mapped.forEach { ShortDramaCatalog.remember(it) }
+                if (sourceMode == MODE_LINE) mapped.forEach { ShortDramaCatalog.remember(it) }
                 items.clear()
                 items.addAll(mapped)
                 adapter.notifyDataSetChanged()
@@ -196,10 +231,16 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
     private fun showEmpty() {
         clearOverlay()
+        val msg = when (sourceMode) {
+            MODE_QUARK -> "还没有转存的短剧：在详情页「网盘源」或搜索「网盘分享」里转存后会出现在这里"
+            MODE_SHARE -> "网盘分享里暂时没搜到短剧，稍后重试"
+            else -> "短剧线路暂时不可用，稍后会自动重试"
+        }
+        val action = if (sourceMode == MODE_LINE) "重试" else "刷新"
         contentBox.addView(
-            Theme.emptyOrErrorBox(ctx, "短剧线路暂时不可用，稍后会自动重试", "重试", onRetry = {
-                probedAt = 0L
-                probeAndLoad()
+            Theme.emptyOrErrorBox(ctx, msg, action, onRetry = {
+                if (sourceMode == MODE_LINE) probedAt = 0L
+                loadWall()
             }),
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
         )
@@ -232,9 +273,9 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             }
         })
         card.addView(sectionLabel("基础内容"))
-        card.addView(baseRow("内置短剧源", "已收录合规影视源里的短剧"))
-        card.addView(baseRow("我的夸克转存", "PandaTV转存里的短剧"))
-        card.addView(baseRow("网盘公开分享", "网盘分享命中的短剧"))
+        card.addView(baseRow("内置短剧源", "已收录合规影视源里的短剧", MODE_LINE, baseStatus(MODE_LINE)))
+        card.addView(baseRow("我的夸克转存", "PandaTV转存里的短剧", MODE_QUARK, baseStatus(MODE_QUARK)))
+        card.addView(baseRow("网盘公开分享", "网盘分享命中的短剧", MODE_SHARE, baseStatus(MODE_SHARE)))
         card.addView(sectionLabel("技术预览 · 红果"))
         panelStatus.clear()
         var firstRow: View? = null
@@ -272,17 +313,47 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         }
     }
 
-    private fun baseRow(name: String, desc: String): LinearLayout {
+    private fun baseStatus(mode: Int): String = when (mode) {
+        MODE_LINE -> if (runtime.activeKey() != null) "可用" else "待探测"
+        MODE_QUARK -> {
+            val n = nav.app.tvBox.transferRecords().size
+            if (n == 0) "暂无转存" else "$n 条"
+        }
+        else -> "在线"
+    }
+
+    private fun baseRow(name: String, desc: String, mode: Int, status: String): LinearLayout {
+        val selected = sourceMode == mode
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            isFocusable = false
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isClickable = true
             setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 10), Theme.dp(ctx, 12), Theme.dp(ctx, 10))
-            addView(Theme.label(ctx, name, sp = 15f, color = Theme.PAPER_70, bold = true))
+            background = if (selected) Theme.box(Theme.INK_800, Theme.BAMBOO_LINE, radiusDp = 12, ctx = ctx)
+            else Theme.focusBox(ctx, normalBg = Color.TRANSPARENT, focusedBg = Theme.FILL_2, normalStroke = 0, radiusDp = 12)
+            addView(Theme.label(ctx, name, sp = 15f, color = if (selected) Theme.BAMBOO_300 else Theme.PAPER_100, bold = true))
             addView(Theme.label(ctx, desc, sp = 12.5f, color = Theme.PAPER_52).apply {
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = Theme.dp(ctx, 12) }
             })
-            addView(Theme.label(ctx, "暂不可用", sp = 12.5f, color = Theme.PAPER_52))
+            addView(Theme.label(ctx, if (selected) "当前 · $status" else status, sp = 12.5f, color = if (selected) Theme.BAMBOO_300 else Theme.PAPER_70))
+        }
+        row.setOnClickListener {
+            if (sourceMode == mode) {
+                closePanel()
+                return@setOnClickListener
+            }
+            sourceMode = mode
+            closePanel()
+            refreshHeader()
+            if (mode == MODE_LINE && runtime.activeKey() == null) probeAndLoad() else loadWall()
+        }
+        row.setOnKeyListener { _, code, event ->
+            if (event.action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_CENTER) {
+                row.performClick()
+                true
+            } else false
         }
         return row
     }
@@ -291,7 +362,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            isFocusable = runtime.sourceAvailable(key)
+            isFocusable = runtime.sourceAvailable(key) || key.requiresConfig
             isFocusableInTouchMode = isFocusable
             isClickable = isFocusable
             setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 10), Theme.dp(ctx, 12), Theme.dp(ctx, 10))
@@ -304,6 +375,10 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         }
         if (row.isFocusable) {
             row.setOnClickListener {
+                if (key.requiresConfig && !runtime.sourceAvailable(key)) {
+                    showLineConfig(key)
+                    return@setOnClickListener
+                }
                 if (runtime.activeKey() == key && runtime.status(key) == ShortLineStatus.ACTIVE) {
                     closePanel()
                     return@setOnClickListener
@@ -313,7 +388,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 probeAndLoad()
             }
             row.setOnLongClickListener {
-                if (key.requiresConfig) nav.toast("网关与云端线路需要在手机端填写地址，暂未开放")
+                if (key.requiresConfig) showLineConfig(key) else nav.toast("按确认键选为偏好线路")
                 true
             }
             row.setOnKeyListener { _, code, event ->
@@ -324,6 +399,76 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             }
         }
         return row
+    }
+
+    /** 自建线路（网关 / 云端）：弹出一次性配对二维码，手机扫码填地址，提交后自动重探。 */
+    private fun showLineConfig(key: ShortLineKey) {
+        if (qrOverlay != null || destroyed) return
+        val pairing = runCatching { nav.app.tvBox.startPairing(kind = "line-" + key.key) }.getOrNull()
+        if (pairing == null) {
+            nav.toast("无法启动扫码服务，请确认电视已连接局域网")
+            return
+        }
+        val before = runtime.baseUrl(key)
+        val overlay = FrameLayout(ctx).apply {
+            setBackgroundColor(Theme.SCRIM)
+            isClickable = true
+        }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = Theme.box(Theme.INK_900, Theme.LINE_2, radiusDp = 18, ctx = ctx)
+            setPadding(Theme.dp(ctx, 28), Theme.dp(ctx, 22), Theme.dp(ctx, 28), Theme.dp(ctx, 22))
+        }
+        card.addView(Theme.label(ctx, "配置${key.title}地址", sp = 17f, color = Theme.PAPER_100, bold = true))
+        card.addView(Theme.label(ctx, "手机扫码填写线路地址（约 5 分钟内有效）", sp = 12.5f, color = Theme.PAPER_70).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Theme.dp(ctx, 6) }
+        })
+        val qr = ImageView(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(Theme.dp(ctx, 220), Theme.dp(ctx, 220)).apply { topMargin = Theme.dp(ctx, 14) }
+            setBackgroundColor(Color.WHITE)
+            setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 8), Theme.dp(ctx, 8), Theme.dp(ctx, 8))
+        }
+        card.addView(qr)
+        val hint = Theme.label(ctx, pairing.url, sp = 10.5f, color = Theme.PAPER_52, maxLines = 2)
+        card.addView(hint)
+        card.addView(Theme.label(ctx, "按返回键关闭", sp = 12f, color = Theme.PAPER_52).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Theme.dp(ctx, 8) }
+        })
+        overlay.addView(card, FrameLayout.LayoutParams(Theme.dp(ctx, 520), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        root.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        qrOverlay = overlay
+        scope.launch {
+            val bmp = withContext(Dispatchers.Default) { QrCodeRenderer.render(pairing.url, 420) }
+            if (!destroyed && qrOverlay === overlay && bmp != null) qr.setImageBitmap(bmp)
+        }
+        scope.launch {
+            val deadline = System.currentTimeMillis() + pairing.lifetimeMs
+            while (!destroyed && qrOverlay === overlay && System.currentTimeMillis() < deadline) {
+                delay(1000)
+                val now = runtime.baseUrl(key)
+                if (now.isNotEmpty() && now != before) {
+                    runCatching { nav.app.tvBox.closePairing(pairing) }
+                    closeQr()
+                    nav.toast("已保存线路地址，正在重新探测")
+                    closePanel()
+                    probeAndLoad()
+                    return@launch
+                }
+            }
+            if (qrOverlay === overlay) {
+                runCatching { nav.app.tvBox.closePairing(pairing) }
+                closeQr()
+                nav.toast("二维码已过期，请重新打开")
+            }
+        }
+    }
+
+    private fun closeQr() {
+        val overlay = qrOverlay ?: return
+        qrOverlay = null
+        root.removeView(overlay)
+        panel?.let { p -> p.post { (p as? android.view.ViewGroup)?.getChildAt(0)?.requestFocus() } }
     }
 
     private fun refreshPanelStatus() {
@@ -365,9 +510,11 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         override fun onBindViewHolder(holder: VH, position: Int) {
             val item = items[position]
             holder.card.bind(nav.app, item)
-            holder.card.setOnClickListener { nav.openPlayer(item.id) }
+            holder.card.setOnClickListener {
+                if (sourceMode == MODE_SHARE) playShare(item.id) else nav.openPlayer(item.id)
+            }
             holder.card.setOnLongClickListener {
-                nav.openPlayer(item.id)
+                if (sourceMode == MODE_SHARE) playShare(item.id) else nav.openPlayer(item.id)
                 true
             }
         }
@@ -375,7 +522,28 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         inner class VH(val card: MediaCardView) : RecyclerView.ViewHolder(card)
     }
 
+    /** 网盘公开分享：确认键转存该分享并直接进统一播放链路。 */
+    private fun playShare(itemId: String) {
+        val hit = shareItems[itemId] ?: return
+        nav.toast("正在转存「${hit.title.take(16)}」…")
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { nav.app.tvBox.transferShare(hit.id, "", hit.title) } }
+            if (destroyed) return@launch
+            val transfer = result.getOrNull()
+            if (transfer == null) {
+                nav.toast("转存失败：${result.exceptionOrNull()?.message?.take(40) ?: "请稍后再试"}")
+                return@launch
+            }
+            runCatching { nav.app.douban.putLocalItem(transfer.item) }
+            ShortDramaCatalog.remember(transfer.item)
+            nav.openPlayer(transfer.item.id)
+        }
+    }
+
     private companion object {
+        const val MODE_LINE = 0
+        const val MODE_QUARK = 1
+        const val MODE_SHARE = 2
         const val COLUMNS = 6
         const val WALL_KEYWORD = "短剧"
         const val PROBE_TTL_MS = 30 * 60_000L

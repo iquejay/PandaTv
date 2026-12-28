@@ -64,6 +64,8 @@ class TvBoxLanServer(
     private val managementPort: Int = MANAGEMENT_PORT,
     private val onSpiderRequest: (String, Map<String, Any?>) -> Map<String, Any?> = { _, _ -> error("TVBox 插件服务不可用") },
     private val onSpiderMedia: (String, String?) -> Array<Any>? = { _, _ -> null },
+    private val onShareSubmitted: (String, String, String) -> Map<String, Any?> = { _, _, _ -> mapOf("ok" to false, "error" to "添加分享暂不可用") },
+    private val onLineConfig: (String, String) -> Map<String, Any?> = { _, _ -> mapOf("ok" to false, "error" to "线路配置暂不可用") },
 ) {
     private enum class Service { PROXY, MANAGEMENT, PAIRING }
 
@@ -80,7 +82,7 @@ class TvBoxLanServer(
         }
     }
 
-    class Pairing internal constructor(val url: String, val lifetimeMs: Long)
+    class Pairing internal constructor(val url: String, val lifetimeMs: Long, val kind: String = "cloud")
 
     class ManagementAccess internal constructor(val address: String, val pairingUrl: String)
 
@@ -148,13 +150,14 @@ class TvBoxLanServer(
     }
 
     @Synchronized
-    fun startPairing(provider: CloudDriveProvider? = null): Pairing {
+    fun startPairing(provider: CloudDriveProvider? = null, kind: String = "cloud"): Pairing {
         paired?.pairing?.let(::closePairing)
         val ip = lanAddress() ?: throw IllegalStateException("电视尚未连接到局域网")
         val listener = Listener(bind(InetAddress.getByName(ip), 0), 6)
         val token = UUID.randomUUID().toString()
         val fragment = if (provider == null) "" else "&cloud=${provider.id}"
-        val pairing = Pairing("http://$ip:${listener.socket.localPort}/#pair=$token$fragment", PAIRING_MS)
+        val path = if (kind == "cloud") "/" else "/pair/$kind"
+        val pairing = Pairing("http://$ip:${listener.socket.localPort}$path#pair=$token$fragment", PAIRING_MS, kind)
         paired = PhoneSession(listener, token, pairing, elapsedNanos() + TimeUnit.MILLISECONDS.toNanos(PAIRING_MS))
         accept(listener, Service.PAIRING)
         expirationTask = expiration.schedule({ closePairing(pairing) }, PAIRING_MS, TimeUnit.MILLISECONDS)
@@ -567,6 +570,26 @@ class TvBoxLanServer(
                 if (id.isNotEmpty()) onDeleteRoute(id)
                 writeJson(out, 200, linkedMapOf("ok" to true))
             }
+            req.path.startsWith("/pair/") && req.method == "GET" -> {
+                writeResponse(out, 200, "text/html; charset=utf-8", pairingPage(req.path).toByteArray(Charsets.UTF_8), consoleHeaders)
+            }
+            req.path == "/api/share/add" && req.method == "POST" -> {
+                val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                val result = onShareSubmitted(
+                    Json.text(body["link"]).orEmpty().trim(),
+                    Json.text(body["pwd"]).orEmpty().trim(),
+                    Json.text(body["title"]).orEmpty().trim(),
+                )
+                writeJson(out, if (result["ok"] == true) 200 else 400, result)
+            }
+            req.path == "/api/line-config" && req.method == "POST" -> {
+                val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                val result = onLineConfig(
+                    Json.text(body["key"]).orEmpty().trim(),
+                    Json.text(body["baseUrl"]).orEmpty().trim(),
+                )
+                writeJson(out, if (result["ok"] == true) 200 else 400, result)
+            }
             req.path == "/api/cloud/save" && req.method == "POST" -> {
                 val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
                 val provider = CloudDriveProvider.fromId(Json.text(body["provider"]))
@@ -597,6 +620,37 @@ class TvBoxLanServer(
             }
             else -> writeResponse(out, 404, "text/plain; charset=utf-8", "Not Found".toByteArray(), responseHeaders)
         }
+    }
+
+    /** 一次性配对页（添加分享 / 自建线路地址）：手机扫码后只填一个表单，提交即回传电视。 */
+    private fun pairingPage(path: String): String {
+        val isLine = path.startsWith("/pair/line")
+        val fields = if (isLine) {
+            """<label>线路地址（以 http(s):// 开头）</label><input id="addr" placeholder="https://example.com" autocomplete="off">"""
+        } else {
+            """<label>夸克分享链接</label><input id="link" placeholder="https://pan.quark.cn/s/..." autocomplete="off">
+<label>提取码（可选）</label><input id="pwd" placeholder="" autocomplete="off">
+<label>片名（可选）</label><input id="title" placeholder="不填则用分享名" autocomplete="off">"""
+        }
+        val submit = if (isLine) {
+            """const body={key:location.pathname.slice('/pair/line-'.length),baseUrl:document.getElementById('addr').value};endpoint='/api/line-config';"""
+        } else {
+            """const body={link:document.getElementById('link').value,pwd:document.getElementById('pwd').value,title:document.getElementById('title').value};endpoint='/api/share/add';"""
+        }
+        return """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PandaTV · ${if (isLine) "填写线路地址" else "添加分享"}</title>
+<style>body{font-family:system-ui,sans-serif;background:#12110f;color:#f3ede1;margin:0;padding:24px}main{max-width:440px;margin:0 auto}
+h1{font-size:20px}label{display:block;margin:14px 0 6px;font-size:14px;color:#b9b0a0}input{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #3a352c;background:#1c1a16;color:#f3ede1;font-size:16px}
+button{margin-top:18px;width:100%;padding:14px;border:0;border-radius:10px;background:#d9a441;color:#1a1408;font-size:16px;font-weight:600}
+#msg{margin-top:14px;font-size:14px;color:#9cd67a}.err{color:#ff8a7a}</style></head><body><main>
+<h1>${if (isLine) "PandaTV · 自建短剧线路地址" else "PandaTV · 添加网盘分享"}</h1>
+<p style="color:#b9b0a0;font-size:13px">${if (isLine) "提交后电视上的线路面板会自动更新并重新探测。" else "提交后电视会把这条分享转存到「PandaTV转存」并出现在已转存记录里。"}</p>
+$fields<button id="go">提交到电视</button><div id="msg"></div></main>
+<script>
+const token=(location.hash.split('pair=')[1]||'');const msg=document.getElementById('msg');
+async function submit(){try{$submit const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json','X-Panda-Pairing':token},body:JSON.stringify(body)});const j=await r.json();if(j.ok){msg.className='';msg.textContent='已提交，可以关闭此页面';document.getElementById('go').disabled=true}else{msg.className='err';msg.textContent=j.error||'提交失败'}}catch(e){msg.className='err';msg.textContent='网络错误：'+e.message}}
+document.getElementById('go').addEventListener('click',submit);
+</script></body></html>"""
     }
 
     private fun dispatchProxy(req: HttpReq, out: OutputStream) {

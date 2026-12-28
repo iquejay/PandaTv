@@ -31,13 +31,22 @@ class QuarkTransferStore(private val file: File) {
 
     fun all(): List<Record> = synchronized(lock) { records.values.toList() }
 
-    fun put(record: Record) {
-        if (record.itemId.isBlank() || record.topFid.isBlank()) return
+    /** 写入记录；转存记录（savedAt > 0）超过上限时按 FIFO 淘汰最旧的，返回被淘汰的记录（没有则 null）。 */
+    fun put(record: Record): Record? {
+        if (record.itemId.isBlank() || record.topFid.isBlank()) return null
+        var evicted: Record? = null
         synchronized(lock) {
-            val next = records + (record.itemId to record)
+            var next = records + (record.itemId to record)
+            val saved = next.values.filter { it.savedAt > 0L }.sortedBy { it.savedAt }
+            if (saved.size > MAX_TRANSFERS) {
+                val drop = saved.take(saved.size - MAX_TRANSFERS)
+                evicted = drop.lastOrNull()
+                next = next - drop.map { it.itemId }.toSet()
+            }
             persist(next)
             records = next
         }
+        return evicted
     }
 
     fun remove(itemId: String) {
@@ -70,6 +79,11 @@ class QuarkTransferStore(private val file: File) {
             }
         }.toMap()
     }.getOrDefault(emptyMap())
+
+    companion object {
+        /** 已转存记录容量上限（§4.11.3）：超出后 FIFO 清理本机记录（不删网盘文件）。 */
+        const val MAX_TRANSFERS = 50
+    }
 
     private fun persist(next: Map<String, Record>) {
         val rows = next.mapValues { (_, r) ->

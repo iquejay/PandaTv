@@ -241,6 +241,8 @@ class TvBoxManager(
         managementKeyFile = File(baseDir, "tv-phone-management-key"),
         onSpiderRequest = { operation, data -> gatewayHost.value.request(operation, data) },
         onSpiderMedia = { id, range -> gatewayHost.value.openMedia(id, range).let { arrayOf(it.status, it.mime, it.body, it.headers) } },
+        onShareSubmitted = { link, pwd, title -> submitShare(link, pwd, title) },
+        onLineConfig = { key, baseUrl -> applyLineConfig(key, baseUrl) },
     )
 
     override fun hasActiveRoute(): Boolean = routeStore.get().enabledRouteOrder.any { it != null }
@@ -304,7 +306,8 @@ class TvBoxManager(
             localSource = { key ->
                 when (key) {
                     // node-bridge 需 Android 7.0+（API 24）：更低版本不注册 A，互备链自动降级为 B 起。
-                    ShortLineKey.LOCAL_A -> if (android.os.Build.VERSION.SDK_INT >= 24) shortLineKernel else null
+                    // 仅 arm 设备注册 A：node-bridge/node-runtime 只带 arm64 原生库，x86 设备上启动会因转译崩溃。
+                    ShortLineKey.LOCAL_A -> if (android.os.Build.VERSION.SDK_INT >= 24 && android.os.Build.SUPPORTED_ABIS.firstOrNull()?.startsWith("arm") == true) shortLineKernel else null
                     ShortLineKey.LOCAL_B -> shortLineSdk
                     else -> null
                 } as ShortLineSource?
@@ -360,6 +363,13 @@ class TvBoxManager(
     }
 
     fun transferRecord(itemId: String): QuarkTransferStore.Record? = quarkTransferStore.get(itemId)
+
+    /** 记录改名（网盘改名成功后同步本机记录的 savedName）。 */
+    fun renameTransferRecord(itemId: String, newName: String): Boolean {
+        val rec = quarkTransferStore.get(itemId) ?: return false
+        quarkTransferStore.put(rec.copy(savedName = newName, itemTitle = newName))
+        return true
+    }
 
     /** 只清本机转存记录（不删网盘文件）。 */
     fun forgetTransfer(itemId: String) = quarkTransferStore.remove(itemId)
@@ -500,7 +510,11 @@ class TvBoxManager(
                 hitTitle = title,
                 savedAt = System.currentTimeMillis(),
             )
-            quarkTransferStore.put(record)
+            val evicted = quarkTransferStore.put(record)
+            if (evicted != null) {
+                lastEvictedTransfer = evicted.savedName.ifBlank { evicted.itemTitle }
+                Log.i(TAG, "[quark] transfer cap ${QuarkTransferStore.MAX_TRANSFERS} evicted=${evicted.itemId}")
+            }
             Log.i(TAG, "[quark] saveToPandaTV share=$shareId target=${target.label} top=$top dir=$isDir")
             record
         }
@@ -535,7 +549,43 @@ class TvBoxManager(
         return "ql:" + digest.take(8).joinToString("") { "%02x".format(it) }
     }
 
-    fun startPairing(provider: CloudDriveProvider? = null) = lanServer.startPairing(provider)
+    fun startPairing(provider: CloudDriveProvider? = null, kind: String = "cloud") =
+        lanServer.startPairing(provider, kind).also { Log.i(TAG, "[pair] kind=${it.kind} url=${it.url}") }
+
+    /** 「添加分享」扫码提交的待转存项（配对页 → 电视轮询消费）。 */
+    data class PendingShare(val shareId: String, val pwd: String, val title: String)
+
+    @Volatile
+    var pendingShare: PendingShare? = null
+        private set
+
+    @Volatile
+    var lastEvictedTransfer: String? = null
+
+    fun consumePendingShare(): PendingShare? = pendingShare?.also { pendingShare = null }
+
+    /** 配对页 POST /api/share/add：校验链接 → 待转存（实际转存与播放由电视端界面完成）。 */
+    private fun submitShare(link: String, pwd: String, title: String): Map<String, Any?> {
+        val shareId = QuarkShareLinkParser.shareId(link) ?: return mapOf("ok" to false, "error" to "没认出夸克分享链接")
+        val code = pwd.ifBlank { QuarkShareLinkParser.passcode(link) }
+        pendingShare = PendingShare(shareId, code, title.ifBlank { "分享 $shareId" }.take(80))
+        Log.i(TAG, "[quark] share submitted pairing share=$shareId")
+        return mapOf("ok" to true, "shareId" to shareId)
+    }
+
+    /** 配对页 POST /api/line-config：写入自建线路地址（gateway / cloud），随后界面会重新探测。 */
+    private fun applyLineConfig(key: String, baseUrl: String): Map<String, Any?> {
+        val line = when (key) {
+            ShortLineKey.GATEWAY.key -> ShortLineKey.GATEWAY
+            ShortLineKey.CLOUD.key -> ShortLineKey.CLOUD
+            else -> return mapOf("ok" to false, "error" to "不支持的线路")
+        }
+        val url = baseUrl.trim().trimEnd('/')
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return mapOf("ok" to false, "error" to "地址需以 http(s):// 开头")
+        shortLineRuntime.updateBaseUrl(line, url)
+        Log.i(TAG, "[shortline] line config ${line.key} -> ${url.take(60)}")
+        return mapOf("ok" to true)
+    }
 
     fun closePairing(pairing: TvBoxLanServer.Pairing) = lanServer.closePairing(pairing)
 

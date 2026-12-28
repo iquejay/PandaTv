@@ -7,7 +7,9 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -16,6 +18,8 @@ import app.panda.tv.model.Copy
 import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
 import app.panda.tv.tvbox.CloudDriveProvider
+import app.panda.tv.shortline.ShortDramaCatalog
+import app.panda.tv.tvbox.QrCodeRenderer
 import app.panda.tv.tvbox.QuarkDirEntry
 import app.panda.tv.tvbox.QuarkNameNormalizer
 import app.panda.tv.tvbox.QuarkSaveLayout
@@ -24,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -50,9 +55,14 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private val back = Theme.pillButton(ctx, Copy.Action.BACK, icon = TvIcon.BACK, padH = 13, padV = 7).apply {
         setOnClickListener { nav.back() }
     }
+    private val addShareBtn = Theme.pillButton(ctx, "＋ 添加分享", padH = 13, padV = 7, sp = 13.5f).apply {
+        setOnClickListener { openAddShare() }
+    }
     private val loginBadge = Theme.pillButton(ctx, "", padH = 12, padV = 6, sp = 12.5f, quiet = true).apply {
         setOnClickListener { nav.openCloudDrives() }
     }
+    private var shareOverlay: View? = null
+    private var overlayJob: Job? = null
     private val leftCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 8), Theme.dp(ctx, 8), Theme.dp(ctx, 20)) }
     private val leftScroll: ScrollView = Theme.focusScrollView(ctx).apply {
         isFocusable = false
@@ -90,6 +100,9 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         header.addView(Theme.label(ctx, "我的夸克", sp = 22f, color = Theme.PAPER_100, bold = true), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
             leftMargin = Theme.dp(ctx, 16)
         })
+        header.addView(addShareBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            rightMargin = Theme.dp(ctx, 10)
+        })
         header.addView(loginBadge)
         root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
@@ -115,7 +128,147 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     override fun onDestroy() {
         destroyed = true
         loadJob?.cancel()
+        overlayJob?.cancel()
         scope.cancel()
+    }
+
+    override fun onBackPressed(): Boolean {
+        if (shareOverlay != null) {
+            overlayJob?.cancel()
+            closeShareOverlay()
+            return true
+        }
+        return super.onBackPressed()
+    }
+
+    // ---------------------------------------------------------------- 添加分享（扫码一次性配对）
+    private fun openAddShare() {
+        if (shareOverlay != null || destroyed) return
+        val pairing = runCatching { tvBox.startPairing(kind = "share") }.getOrNull()
+        if (pairing == null) {
+            nav.toast("无法启动扫码服务，请确认电视已连接局域网")
+            return
+        }
+        val overlay = FrameLayout(ctx).apply {
+            setBackgroundColor(Theme.SCRIM)
+            isClickable = true
+        }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = Theme.box(Theme.INK_900, Theme.LINE_2, radiusDp = 18, ctx = ctx)
+            setPadding(Theme.dp(ctx, 28), Theme.dp(ctx, 22), Theme.dp(ctx, 28), Theme.dp(ctx, 22))
+        }
+        card.addView(Theme.label(ctx, "添加网盘分享", sp = 17f, color = Theme.PAPER_100, bold = true))
+        card.addView(Theme.label(ctx, "手机扫码提交夸克分享链接，电视自动转存到「PandaTV转存」", sp = 12.5f, color = Theme.PAPER_70, maxLines = 2).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Theme.dp(ctx, 6) }
+        })
+        val qr = ImageView(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(Theme.dp(ctx, 220), Theme.dp(ctx, 220)).apply { topMargin = Theme.dp(ctx, 14) }
+            setBackgroundColor(Color.WHITE)
+            setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 8), Theme.dp(ctx, 8), Theme.dp(ctx, 8))
+        }
+        card.addView(qr, LinearLayout.LayoutParams(Theme.dp(ctx, 220), Theme.dp(ctx, 220)).apply { topMargin = Theme.dp(ctx, 14) })
+        card.addView(Theme.label(ctx, pairing.url, sp = 10.5f, color = Theme.PAPER_52, maxLines = 2))
+        card.addView(Theme.label(ctx, "等待手机提交…（按返回键取消）", sp = 12f, color = Theme.BAMBOO_400).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Theme.dp(ctx, 8) }
+        })
+        overlay.addView(card, FrameLayout.LayoutParams(Theme.dp(ctx, 520), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        (root.parent as? ViewGroup)?.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        shareOverlay = overlay
+        overlayJob?.cancel()
+        overlayJob = scope.launch {
+            withContext(Dispatchers.Default) { QrCodeRenderer.render(pairing.url, 420) }?.let { bmp ->
+                if (!destroyed && shareOverlay === overlay) qr.setImageBitmap(bmp)
+            }
+        }
+        overlayJob = scope.launch {
+            val deadline = System.currentTimeMillis() + pairing.lifetimeMs
+            while (!destroyed && shareOverlay === overlay && System.currentTimeMillis() < deadline) {
+                delay(800)
+                val pending = tvBox.consumePendingShare() ?: continue
+                runCatching { tvBox.closePairing(pairing) }
+                closeShareOverlay()
+                submitPendingShare(pending)
+                return@launch
+            }
+            if (shareOverlay === overlay) {
+                runCatching { tvBox.closePairing(pairing) }
+                closeShareOverlay()
+                nav.toast("二维码已过期，请重新打开")
+            }
+        }
+    }
+    private fun closeShareOverlay() {
+        val overlay = shareOverlay ?: return
+        shareOverlay = null
+        (overlay.parent as? ViewGroup)?.removeView(overlay)
+        addShareBtn.requestFocus()
+    }
+    private fun submitPendingShare(pending: app.panda.tv.tvbox.TvBoxManager.PendingShare) {
+        nav.toast("正在转存「${pending.title.take(16)}」…")
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { tvBox.transferShare(pending.shareId, pending.pwd, pending.title) } }
+            if (destroyed) return@launch
+            val transfer = result.getOrNull()
+            if (transfer == null) {
+                nav.toast("转存失败：${result.exceptionOrNull()?.message?.take(40) ?: "请稍后再试"}")
+                return@launch
+            }
+            runCatching { nav.app.douban.putLocalItem(transfer.item) }
+            ShortDramaCatalog.remember(transfer.item)
+            nav.toast("已转存并加入记录")
+            showKind(ViewKind.Transfers)
+        }
+    }
+
+    // ---------------------------------------------------------------- 单条重命名
+    private fun promptRename(record: app.panda.tv.tvbox.QuarkTransferStore.Record) {
+        if (shareOverlay != null) return
+        val overlay = FrameLayout(ctx).apply { setBackgroundColor(Theme.SCRIM); isClickable = true }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Theme.box(Theme.INK_900, Theme.LINE_2, radiusDp = 18, ctx = ctx)
+            setPadding(Theme.dp(ctx, 26), Theme.dp(ctx, 20), Theme.dp(ctx, 26), Theme.dp(ctx, 20))
+        }
+        card.addView(Theme.label(ctx, "重命名网盘文件", sp = 16f, color = Theme.PAPER_100, bold = true))
+        val edit = EditText(ctx).apply {
+            setText(record.savedName)
+            setSelection(text.length)
+            setTextColor(Theme.PAPER_100)
+            setHintTextColor(Theme.PAPER_52)
+            setBackgroundColor(Color.TRANSPARENT)
+            textSize = 16f
+            isSingleLine = true
+        }
+        card.addView(edit, LinearLayout.LayoutParams(Theme.dp(ctx, 420), ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Theme.dp(ctx, 12) })
+        val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END; setPadding(0, Theme.dp(ctx, 12), 0, 0) }
+        val cancel = Theme.pillButton(ctx, "取消", quiet = true, padH = 14, padV = 7, sp = 14f).apply { setOnClickListener { (overlay.parent as? ViewGroup)?.removeView(overlay); addShareBtn.requestFocus() } }
+        val ok = Theme.pillButton(ctx, "确定", primary = true, padH = 16, padV = 7, sp = 14f).apply {
+            setOnClickListener {
+                val name = edit.text.toString().trim()
+                if (name.isEmpty() || name == record.savedName) {
+                    (overlay.parent as? ViewGroup)?.removeView(overlay); addShareBtn.requestFocus(); return@setOnClickListener
+                }
+                (overlay.parent as? ViewGroup)?.removeView(overlay)
+                scope.launch {
+                    val changed = withContext(Dispatchers.IO) { tvBox.quarkRename(record.topFid, name) }
+                    if (destroyed) return@launch
+                    if (changed) {
+                        tvBox.renameTransferRecord(record.itemId, name)
+                        nav.toast("已重命名")
+                        showKind(ViewKind.Transfers)
+                    } else nav.toast("重命名失败，请稍后再试")
+                }
+            }
+        }
+        row.addView(cancel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = Theme.dp(ctx, 8) })
+        row.addView(ok)
+        card.addView(row)
+        overlay.addView(card, FrameLayout.LayoutParams(Theme.dp(ctx, 500), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        (root.parent as? ViewGroup)?.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        shareOverlay = overlay
+        edit.post { edit.requestFocus() }
     }
 
     private fun refreshLoginBadge() {
@@ -318,7 +471,11 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             return
         }
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(m.pageH, Theme.dp(ctx, 8), m.pageH, Theme.dp(ctx, 20)) }
-        col.addView(Theme.label(ctx, "已转存 ${records.size} 条 · 确认键播放 · 菜单键删除记录并删除网盘文件", sp = 12.5f, color = Theme.PAPER_52).apply {
+        val evicted = tvBox.lastEvictedTransfer
+        if (evicted != null) tvBox.lastEvictedTransfer = null
+        val hintText = "已转存 ${records.size} 条（上限 50）· 确认键播放 · 长按重命名 · 菜单键删除" +
+            (evicted?.let { " · 已按先进先出清理最早的「${it.take(12)}」" } ?: "")
+        col.addView(Theme.label(ctx, hintText, sp = 12.5f, color = Theme.PAPER_52).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = Theme.dp(ctx, 10)
             }
@@ -337,6 +494,10 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 } else {
                     nav.toast("这条记录还没有对应的本地条目，可在搜索里重新找到它")
                 }
+            }
+            row.setOnLongClickListener {
+                promptRename(r)
+                true
             }
             row.setOnKeyListener { _, keyCode, event ->
                 if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_MENU) {
