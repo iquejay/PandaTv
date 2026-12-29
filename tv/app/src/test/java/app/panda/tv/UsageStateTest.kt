@@ -1,6 +1,9 @@
 package app.panda.tv
 
+import app.panda.tv.model.MediaItem
+import app.panda.tv.model.MediaType
 import app.panda.tv.model.StateAction
+import app.panda.tv.playback.WorkHints
 import app.panda.tv.data.DoubanDataSource
 import app.panda.tv.data.HttpReply
 import app.panda.tv.data.MetadataFetcher
@@ -260,5 +263,50 @@ class UsageStateTest {
         delay(100L)
         assertEquals(stopped, calls)
         assertTrue(calls in 1..3)
+    }
+
+    @Test
+    fun `library page resolves local short drama and quark ids without touching douban`() = runBlocking {
+        var calls = 0
+        val source = DoubanDataSource(fetcher = MetadataFetcher { url, _ ->
+            calls++
+            val id = Regex("/(\\d+)(?:\\?|$)").find(url)!!.groupValues[1]
+            HttpReply(200, """{"id":"$id","title":"Title $id","type":"movie","genres":[]}""")
+        })
+        source.subject("db-1")
+        val before = calls
+        val local = listOf(
+            MediaItem(id = "sl:local-a|dGVzdA", title = "短剧甲", type = MediaType.TV, genres = emptyList(), episodes = 12),
+            MediaItem(id = "ql:file-1", title = "夸克电影", type = MediaType.MOVIE, genres = emptyList()),
+        )
+        local.forEach { source.putLocalItem(it) }
+        val ids = listOf(local[0].id, "db-1", local[1].id, "sl:missing|dGVzdA", "ql:missing")
+        val cached = source.libraryPage(ids, cachedOnly = true)
+        assertEquals(listOf(local[0].id, "db-1", local[1].id), cached.items.map { it.id })
+        assertEquals(listOf("sl:missing|dGVzdA", "ql:missing"), cached.pending)
+        val full = source.libraryPage(ids)
+        assertEquals(listOf(local[0].id, "db-1", local[1].id), full.items.map { it.id })
+        assertEquals(listOf(DataErrorCode.NOT_FOUND, DataErrorCode.NOT_FOUND), full.failures.map { it.code })
+        assertEquals(before, calls)
+        assertEquals(WorkHints(), source.workHints(local[0].id))
+        assertEquals(WorkHints(), source.workHints(local[1].id))
+    }
+
+    @Test
+    fun `missing local short drama history entry is resolved on demand`() = runBlocking {
+        var calls = 0
+        val resolved = MediaItem(id = "sl:local-b|dGVzdA", title = "补取的短剧", type = MediaType.TV, genres = emptyList(), episodes = 8)
+        val source = DoubanDataSource(fetcher = MetadataFetcher { _, _ ->
+            calls++
+            HttpReply(503, "{}")
+        }, localMetadataResolver = { id -> if (id == resolved.id) resolved else null })
+        val page = source.libraryPage(listOf(resolved.id, "sl:missing|x"))
+        assertEquals(listOf(resolved.id), page.items.map { it.id })
+        assertEquals(listOf(DataErrorCode.NOT_FOUND), page.failures.map { it.code })
+        assertEquals(resolved, source.localItem(resolved.id))
+        assertEquals(0, calls)
+        val cached = source.libraryPage(listOf(resolved.id), cachedOnly = true)
+        assertEquals(listOf(resolved.id), cached.items.map { it.id })
+        assertTrue(cached.pending.isEmpty())
     }
 }

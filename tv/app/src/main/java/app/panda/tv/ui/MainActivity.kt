@@ -654,6 +654,10 @@ class MainActivity : Activity(), Navigator {
                 } else {
                     awaitScreenRequest(scope, timeoutMs = 22_000L) { app.douban.subject(id) }
                 }
+                // 短剧条目不入豆瓣索引：播放时注册本地元数据，保证「继续观看 / 观看历史」能还原海报与标题。
+                if (ShortDramaRoute.isShortDrama(id) && app.douban.localItem(id) == null) {
+                    runCatching { app.douban.putLocalItem(metadata) }
+                }
                 val history = app.userStore.get().history.firstOrNull { it.id == id }
                 val preferred = episode ?: history?.episode?.coerceIn(1, 10000) ?: 1
                 val key = if (episode == null) history?.episodeKey else episodeKey

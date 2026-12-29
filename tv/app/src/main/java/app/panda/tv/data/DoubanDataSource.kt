@@ -77,6 +77,8 @@ class DoubanDataSource(
     private val titleIndex: (() -> TitleSearchIndex)? = null,
     private val onSearchDiagnostic: (String) -> Unit = {},
     private val onWarning: (DataWarning) -> Unit = {},
+    /** 本地条目（如 sl: 短剧）元数据缺失时按需补取并注册，供历史/继续观看复用。 */
+    private val localMetadataResolver: (suspend (String) -> MediaItem?)? = null,
 ) {
     private val http = DoubanHttp(fetcher = fetcher)
     private val topicHttp = DoubanHttp(fetcher = fetcher, timeoutMs = TOPIC_REQUEST_TIMEOUT_MS, retries = 0, maxConcurrent = 2)
@@ -113,7 +115,11 @@ class DoubanDataSource(
 
     fun getWarnings(): List<DataWarning> = synchronized(lock) { warnings.toList() }
 
+    /** 本地条目（`ql:` 夸克网盘 / `sl:` 短剧）不进豆瓣索引，与 UserStore.VALID_ID 保持一致。 */
+    private fun isLocalItemId(id: String): Boolean = id.startsWith("ql:") || id.startsWith("sl:")
+
     fun workHints(id: String): WorkHints {
+        if (isLocalItemId(id)) return WorkHints()
         val rawId = Normalize.subjectId(id)
         val rec = store.get("db-$rawId")
         return WorkHints(
@@ -1024,7 +1030,9 @@ class DoubanDataSource(
         val start = cursor?.toIntOrNull() ?: 0
         if (cursor != null && (!Regex("^\\d{1,5}$").matches(cursor) || start % PAGE_SIZE != 0 || start >= ids.size)) throw DataError(DataErrorCode.INVALID_INPUT, "Invalid library cursor")
         val end = minOf(start + PAGE_SIZE, ids.size)
-        val chunk = ids.subList(start, end).map { "db-${Normalize.subjectId(it)}" }
+        val chunk = ids.subList(start, end).map { id ->
+            if (isLocalItemId(id)) id else "db-${Normalize.subjectId(id)}"
+        }
         val rows = arrayOfNulls<MediaItem>(chunk.size)
         val errors = arrayOfNulls<LibraryFailure>(chunk.size)
         val pending = arrayOfNulls<String>(chunk.size)
@@ -1040,6 +1048,17 @@ class DoubanDataSource(
                     if (cached != null) {
                         if (System.currentTimeMillis() - cached.updatedAt > DETAIL_TTL) warn(DataWarning("CACHED", "byIds:$id", "Showing saved metadata; freshness is not guaranteed", System.currentTimeMillis()))
                         rows[at] = cached.item
+                    } else if (isLocalItemId(id)) {
+                        // 本地条目未注册元数据时不请求豆瓣，避免 INVALID_INPUT 拖垮整页历史/继续观看。
+                        if (cachedOnly) {
+                            pending[at] = id
+                        } else {
+                            val resolved = runCatching { localMetadataResolver?.invoke(id) }.getOrNull()
+                            if (resolved != null) {
+                                putLocalItem(resolved)
+                                rows[at] = resolved
+                            } else errors[at] = LibraryFailure(id, DataErrorCode.NOT_FOUND)
+                        }
                     } else if (cachedOnly) pending[at] = id
                     else {
                         try { rows[at] = subject(id) }

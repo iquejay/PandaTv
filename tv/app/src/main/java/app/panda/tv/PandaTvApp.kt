@@ -26,6 +26,7 @@ import app.panda.tv.state.SourceHealthStore
 import app.panda.tv.state.UserStore
 import app.panda.tv.state.UserStateWriter
 import app.panda.tv.model.StateAction
+import app.panda.tv.shortline.ShortDramaRoute
 import app.panda.tv.tvbox.TVBOX_PLUGIN_PROCESS
 import app.panda.tv.tvbox.TvBoxManager
 import app.panda.tv.ui.PlaybackPreferences
@@ -80,13 +81,19 @@ class PandaTvApp : Application() {
         userWriter = UserStateWriter(userStore, appScope, onCommitted = { action, _ ->
             if (action is StateAction.UpdateSettings) PlaybackPreferences.defaultsSaved(action)
         })
-        douban = DoubanDataSource(cacheDir = metaDir, titleIndex = {
-            val dictionary = assets.open("search-initials.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val titles = assets.open("search-titles.tsv").bufferedReader(Charsets.UTF_8).use { it.readText() }
-            TitleSearchIndex(dictionary, titles)
-        }, onSearchDiagnostic = { event -> Log.i("PandaTV", "[search] $event") }) { w ->
-            Log.w("PandaTV", "[douban] ${w.operation}: ${w.code} (${w.message})")
-        }
+        douban = DoubanDataSource(
+            cacheDir = metaDir,
+            titleIndex = {
+                val dictionary = assets.open("search-initials.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val titles = assets.open("search-titles.tsv").bufferedReader(Charsets.UTF_8).use { it.readText() }
+                TitleSearchIndex(dictionary, titles)
+            },
+            onSearchDiagnostic = { event -> Log.i("PandaTV", "[search] $event") },
+            onWarning = { w -> Log.w("PandaTV", "[douban] ${w.operation}: ${w.code} (${w.message})") },
+            localMetadataResolver = { id ->
+                if (ShortDramaRoute.isShortDrama(id) && ::tvBox.isInitialized) tvBox.shortLine().detailItem(id) else null
+            },
+        )
         val sourceRules = RemoteSourceRules(appScope, File(filesDir, "default-sources-v1.json"),
             report = { Log.i("PandaTV", "[rules] $it") },
             bundled = { assets.open("play-sources.json").bufferedReader(Charsets.UTF_8).use { it.readText() } },
