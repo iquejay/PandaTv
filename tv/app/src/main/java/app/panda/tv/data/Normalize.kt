@@ -53,7 +53,7 @@ object Normalize {
         return value
     }
 
-    fun imageUrl(value: Any?): String? {
+    fun imageUrl(value: Any?, allowExternal: Boolean = false): String? {
         val raw = Json.text(value) ?: return null
         return try {
             val full = if (raw.startsWith("//")) "https:$raw" else raw
@@ -61,7 +61,9 @@ object Normalize {
             val scheme = uri.scheme?.lowercase(Locale.US)
             val host = uri.host?.lowercase(Locale.US) ?: return null
             if ((scheme != "http" && scheme != "https") || !uri.userInfo.isNullOrEmpty()) return null
-            if (host != "doubanio.com" && !host.endsWith(".doubanio.com")) return null
+            // 默认仅放行豆瓣图床；短剧等自有内容封面通过 allowExternal 显式放行公网图床，
+            // 实际网络请求仍由 PublicNetwork 做公网地址 / 端口 / 重定向校验。
+            if (!allowExternal && host != "doubanio.com" && !host.endsWith(".doubanio.com")) return null
             uri.toString()
         } catch (_: Exception) {
             null

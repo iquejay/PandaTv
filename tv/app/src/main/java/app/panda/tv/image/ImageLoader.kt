@@ -93,10 +93,16 @@ class ImageLoader(context: Context) {
         reqWidth: Int,
         reqHeight: Int,
         circleTopCrop: Boolean = false,
+        allowExternal: Boolean = false,
         onResult: ((Boolean) -> Unit)? = null,
     ) {
-        val validUrl = Normalize.imageUrl(rawUrl)?.let { u ->
-            if (u.startsWith("http://")) "https://${u.substring(7)}" else u
+        val validUrl = if (allowExternal) {
+            // 短剧等外部图床按源站给出的协议直取（PublicNetwork 负责公网地址与端口校验）。
+            Normalize.imageUrl(rawUrl, allowExternal = true)
+        } else {
+            Normalize.imageUrl(rawUrl)?.let { u ->
+                if (u.startsWith("http://")) "https://${u.substring(7)}" else u
+            }
         }
         if (validUrl == null) {
             clear(view)
@@ -135,7 +141,7 @@ class ImageLoader(context: Context) {
         val job = scope.launch {
             val owner = coroutineContext[Job]
             val bitmap = try {
-                val loaded = fetchBytes(validUrl)?.let { bytes ->
+                val loaded = fetchBytes(validUrl, allowExternal)?.let { bytes ->
                     decode(bytes, safeW, safeH, circleTopCrop)
                 }
                 coroutineContext.ensureActive()
@@ -172,7 +178,7 @@ class ImageLoader(context: Context) {
         }
     }
 
-    private suspend fun fetchBytes(url: String): ByteArray? {
+    private suspend fun fetchBytes(url: String, allowExternal: Boolean = false): ByteArray? {
         val diskFile = File(cacheDir, sha256(url))
         if (diskFile.exists() && diskFile.length() > 0L) {
             val cachedBytes = runCatching { diskFile.readBytes() }.getOrNull()
@@ -185,9 +191,10 @@ class ImageLoader(context: Context) {
             }
         }
 
+        val flightKey = if (allowExternal) "ext:$url" else "db:$url"
         val deferred = CompletableDeferred<ByteArray?>()
         while (true) {
-            val flight = synchronized(flights) { flights.getOrPut(url) { deferred } }
+            val flight = synchronized(flights) { flights.getOrPut(flightKey) { deferred } }
             if (flight === deferred) break
             try {
                 return flight.await()
@@ -195,11 +202,11 @@ class ImageLoader(context: Context) {
                 // The previous view was recycled. A still-visible subscriber can
                 // take over the request without keeping abandoned downloads alive.
                 coroutineContext.ensureActive()
-                synchronized(flights) { if (flights[url] === flight) flights.remove(url) }
+                synchronized(flights) { if (flights[flightKey] === flight) flights.remove(flightKey) }
             }
         }
         return try {
-            val bytes = downloadWithRetries(url)
+            val bytes = downloadWithRetries(url, allowExternal)
             if (bytes != null && bytes.isNotEmpty()) {
                 writeDisk(diskFile, bytes)
             }
@@ -213,12 +220,12 @@ class ImageLoader(context: Context) {
             null
         } finally {
             synchronized(flights) {
-                if (flights[url] === deferred) flights.remove(url)
+                if (flights[flightKey] === deferred) flights.remove(flightKey)
             }
         }
     }
 
-    private suspend fun downloadWithRetries(url: String): ByteArray? = withContext(Dispatchers.IO) {
+    private suspend fun downloadWithRetries(url: String, allowExternal: Boolean = false): ByteArray? = withContext(Dispatchers.IO) {
         netSemaphore.acquire()
         try {
             for ((connectMs, readMs) in ATTEMPTS) {
@@ -226,17 +233,21 @@ class ImageLoader(context: Context) {
                 try {
                     val resp = PublicNetwork.openPublic(
                         rawUrl = url,
-                        headers = mapOf(
-                            "Referer" to "https://movie.douban.com/",
-                            "Accept" to "image/webp,image/jpeg,image/png,*/*",
-                        ),
+                        headers = if (allowExternal) {
+                            mapOf("Accept" to "image/webp,image/jpeg,image/png,*/*")
+                        } else {
+                            mapOf(
+                                "Referer" to "https://movie.douban.com/",
+                                "Accept" to "image/webp,image/jpeg,image/png,*/*",
+                            )
+                        },
                         connectTimeoutMs = connectMs,
                         readTimeoutMs = readMs,
                     )
                     try {
                         if (resp.statusCode !in 200..299) continue
-                        val finalNorm = Normalize.imageUrl(resp.finalUrl)
-                        if (finalNorm == null || !finalNorm.startsWith("https://")) return@withContext null
+                        val finalNorm = Normalize.imageUrl(resp.finalUrl, allowExternal = allowExternal)
+                        if (finalNorm == null || (!allowExternal && !finalNorm.startsWith("https://"))) return@withContext null
                         val ctype = resp.contentType.lowercase(java.util.Locale.US)
                         if (!ctype.startsWith("image/") || ctype.contains("avif")) return@withContext null
                         val bytes = PublicNetwork.readLimited(resp.stream, resp.contentLength, 12 * 1024 * 1024)

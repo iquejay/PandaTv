@@ -1246,7 +1246,20 @@ class PlaybackService(
     fun hasManualSelection(work: String): Boolean = synchronized(lock) { preferred.containsKey(work) }
 
     suspend fun sources(item: MediaItem, episode: Int, hints: WorkHints = WorkHints(), complete: Boolean = false): PlaySources = withCurrentRoutes {
-        val attempts = attempts(item, episode, hints, complete)
+        // 线路面板要展示所有可用影视源，不能被「默认夸克」快路径锁死；默认选中仍由 quarkDefault 决定。
+        // 全源搜索失败/无命中不能让整个面板消失：兜底为空列表，面板至少仍展示手动源（夸克网盘）。
+        val quarkKey = customRoutes?.quarkDefaultSource(item)
+        val quarkAttempts = if (quarkKey != null) {
+            // 全源自动搜索不含 manualOnly 源，这里单独补夸克快路径结果（含同目录多版本线路）。
+            runCatching { attempts(item, episode, hints, complete, from = quarkKey) }.getOrDefault(emptyList())
+        } else emptyList()
+        // 首轮（complete=false）不能被慢源拖住面板：只等极短时间，完整全源结果由 complete=true 补齐。
+        val auto = runCatching {
+            if (complete) attempts(item, episode, hints, true, defaultFromQuark = false)
+            else withTimeoutOrNull(900L) { attempts(item, episode, hints, false, defaultFromQuark = false) }.orEmpty()
+        }
+        val autoAttempts = auto.getOrDefault(emptyList())
+        val attempts = quarkAttempts + autoAttempts.filter { a -> quarkAttempts.none { it.source.key == a.source.key } }
         val flags = attempts.groupBy { it.source.key }.mapValues { (_, values) -> values.map { it.line.name }.toSet() }
         val seen = LinkedHashMap<String, SourceOption>()
         for (a in attempts) {
@@ -1260,7 +1273,12 @@ class PlaybackService(
             }
         }
         // 仅手动源（如内置夸克网盘）：不出现在自动候选里，只在线路面板作为固定手动项出现。
-        for ((key, name) in customRoutes?.manualOnlySources().orEmpty()) if (!seen.containsKey(key)) seen[key] = SourceOption(key, name)
+        // 已有同目录多版本线路（key 形如 `tvbox:quark/line/<hash>`）时不再追加通用「夸克网盘」项，避免重复。
+        for ((key, name) in customRoutes?.manualOnlySources().orEmpty()) {
+            if (!seen.containsKey(key) && seen.keys.none { it.startsWith("$key/line/") }) seen[key] = SourceOption(key, name)
+        }
+        // 没有任何可展示线路时如实上抛搜索错误（如内置源不可用），不伪造空面板。
+        if (seen.isEmpty()) auto.exceptionOrNull()?.let { throw it }
         val list = seen.values.toList()
         val selectionKey = "${item.id}:${item.episodeKey(episode) ?: episode}"
         synchronized(lock) {
@@ -1275,9 +1293,16 @@ class PlaybackService(
         }
     }
 
-    private suspend fun attempts(item: MediaItem, episode: Int, hints: WorkHints, complete: Boolean = false, from: String? = null): List<Attempt> {
+    private suspend fun attempts(
+        item: MediaItem,
+        episode: Int,
+        hints: WorkHints,
+        complete: Boolean = false,
+        from: String? = null,
+        defaultFromQuark: Boolean = true,
+    ): List<Attempt> {
         val single = hints.single ?: (item.type == MediaType.MOVIE)
-        val search = candidates(item, hints, complete, from = from)
+        val search = candidates(item, hints, complete, from = from, defaultFromQuark = defaultFromQuark)
         val candidates = search.items
         val lines = candidates.flatMap { it.lines }
         val key = item.episodeKey(episode)
@@ -1325,7 +1350,7 @@ class PlaybackService(
             }
         }
         if (out.isEmpty()) {
-            if (!complete) return attempts(item, episode, hints, complete = true, from = from)
+            if (!complete) return attempts(item, episode, hints, complete = true, from = from, defaultFromQuark = defaultFromQuark)
             if (from?.startsWith("tvbox:") != true) search.defaultRulesError?.let { throw it }
             throw IllegalStateException(Copy.Extra.NO_EPISODE)
         }
@@ -2076,12 +2101,20 @@ class PlaybackService(
         }
     }
 
-    private suspend fun candidates(item: MediaItem, hints: WorkHints, complete: Boolean, preview: Boolean = false, from: String? = null): CandidateSearch = withCurrentRoutes { version ->
+    private suspend fun candidates(
+        item: MediaItem,
+        hints: WorkHints,
+        complete: Boolean,
+        preview: Boolean = false,
+        from: String? = null,
+        defaultFromQuark: Boolean = true,
+    ): CandidateSearch = withCurrentRoutes { version ->
         // 短剧技术预览本地条目（sl:...）：候选直接由条目自带集号构造，不经目录搜索、不进自动选源。
         val shortDrama = ShortDramaRoute.candidate(item)
         if (shortDrama != null) return@withCurrentRoutes CandidateSearch(listOf(shortDrama), version = version)
         // 默认夸克（S2 §4.8）：有有效转存记录且已登录时，未手选源则默认走 builtin 夸克快路径。
-        val from = from ?: customRoutes?.quarkDefaultSource(item)
+        // 线路面板 sources() 传入 defaultFromQuark=false，以便列出全部可用影视源，而不是只列夸克。
+        val from = from ?: customRoutes?.quarkDefaultSource(item)?.takeIf { defaultFromQuark }
         // 仅手动源（如内置夸克网盘）不进自动目录缓存：单独命名缓存键，只按该源搜索。
         // 线路面板切版本时 from 是版本线路 key（`tvbox:quark/line/<hash>`），要还原到站点 key 再判定手动源，
         // 否则快路径不会生效，会退化成全源搜索导致切换卡住。

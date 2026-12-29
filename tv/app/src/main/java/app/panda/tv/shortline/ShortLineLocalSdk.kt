@@ -7,8 +7,12 @@ import dev.openhongguo.OpenhongguoClient
 import dev.openhongguo.SearchOptions
 import dev.openhongguo.Stream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -66,12 +70,31 @@ class ShortLineLocalSdk(
         val result = runCatching { client.search(keyword, SearchOptions(pageSize = PAGE_SIZE)) }.getOrElse {
             throw ShortLineException("SDK 搜索失败：${it.message.orEmpty().take(40)}", lineLevel = true)
         }
-        result.items.mapNotNull { s ->
+        val mapped = result.items.mapNotNull { s ->
             val id = s.id.trim()
             val title = s.title.trim()
             if (id.isEmpty() || title.isEmpty()) return@mapNotNull null
             ShortLineItem(id = id, title = title, cover = s.coverUrl.orEmpty(), episodes = s.episodeCount)
+        }.toMutableList()
+        // 搜索页部分条目不带签名封面；用详情接口 best-effort 补齐首屏封面，避免海报墙大面积退化为文字占位。
+        val missingIdx = mapped.indices.filter { mapped[it].cover.isBlank() }.take(12)
+        if (missingIdx.isNotEmpty()) {
+            val gate = Semaphore(4)
+            coroutineScope {
+                val jobs = missingIdx.map { idx ->
+                    async {
+                        gate.withPermit {
+                            runCatching { client.getSeries(mapped[idx].id) }.getOrNull()?.coverUrl?.trim().orEmpty()
+                        }
+                    }
+                }
+                missingIdx.forEachIndexed { n, idx ->
+                    val cover = jobs[n].await()
+                    if (cover.isNotEmpty()) mapped[idx] = mapped[idx].copy(cover = cover)
+                }
+            }
         }
+        mapped
     }
 
     override suspend fun detail(id: String): ShortLineDetail = withContext(Dispatchers.IO) {

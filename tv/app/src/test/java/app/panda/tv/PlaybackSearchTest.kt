@@ -1128,4 +1128,55 @@ class PlaybackSearchTest {
         assertEquals(false, resolved.publicMedia)
         assertEquals(cloudHeaders, resolved.headers)
     }
+
+    @Test
+    fun `transferred work line panel lists non-quark sources alongside quark`() = runBlocking {
+        val work = MediaItem("ql:test-movie", "Test movie", MediaType.MOVIE, emptyList(), year = 2023)
+        val quarkSite = TvBoxSite("quark", "夸克网盘", 3, "csp_Quark", manualOnly = true)
+        val station = TvBoxSite("station", "Station", 3, "csp_Station")
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override fun manualOnlySources() = listOf("tvbox:quark" to "夸克网盘")
+            override fun quarkDefaultSource(item: MediaItem) = "tvbox:quark"
+            override suspend fun loadActiveConfig() = TvBoxConfig("https://config.example.org/tv", sites = listOf(quarkSite, station))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean) = listOf(
+                if (site.key == "quark") TvBoxVod("saved", work.title, year = "2023", typeName = "电影", siteKey = site.key,
+                    playFrom = "夸克", playUrl = "正片\$opaque-q")
+                else TvBoxVod("station-1", work.title, year = "2023", typeName = "电影", siteKey = site.key,
+                    playFrom = "线路一", playUrl = "正片\$https://media.example.org/movie.mp4"),
+            )
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService({ rules }, WarmMediaCache(), searchGraceMs = 10L, customRoutes = routes)
+        val listed = withTimeout(3_000L) { playback.sources(work, 1, complete = true) }
+        assertTrue("panel must list the non-quark source: ${listed.list}", listed.list.any { it.name.startsWith("Station") })
+        assertTrue("panel must keep the quark source: ${listed.list}", listed.list.any { it.name.contains("夸克") })
+        // 夸克线路 key 与 manualOnly 通用键共存时不能重复追加通用项
+        assertEquals(listed.list.size, listed.list.map { it.key }.distinct().size)
+    }
+
+    @Test
+    fun `transferred work line panel still shows quark manual item when every auto source fails`() = runBlocking {
+        val quarkSite = TvBoxSite("quark", "夸克网盘", 3, "csp_Quark", manualOnly = true)
+        val station = TvBoxSite("station", "Station", 3, "csp_Station")
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override fun manualOnlySources() = listOf("tvbox:quark" to "夸克网盘")
+            override fun quarkDefaultSource(item: MediaItem) = "tvbox:quark"
+            override suspend fun loadActiveConfig() = TvBoxConfig("https://config.example.org/tv", sites = listOf(quarkSite, station))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
+                if (site.key == "quark") return emptyList()
+                error("station unreachable")
+            }
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService({ rules }, WarmMediaCache(), searchGraceMs = 10L, customRoutes = routes)
+        val listed = withTimeout(3_000L) { playback.sources(item, 1, complete = true) }
+        assertEquals(listOf("tvbox:quark"), listed.list.map { it.key })
+        assertEquals("tvbox:quark", listed.current)
+    }
 }

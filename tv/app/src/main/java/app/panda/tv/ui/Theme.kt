@@ -323,6 +323,13 @@ object Theme {
                 }
                 addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
+            // 遥控模式切回触摸时，首次触摸往往只聚焦不触发点击：抬起时补一次 performClick，保证单击即生效。
+            setOnTouchListener { v, ev ->
+                if (ev.action == MotionEvent.ACTION_UP) {
+                    v.performClick()
+                    true
+                } else false
+            }
             focusScale(this, 1.035f) { hasFocus ->
                 val c = if (hasFocus) focusText else if (isSelected && !primary && !danger) BAMBOO_400 else normalText
                 for (i in 0 until childCount) {
@@ -390,6 +397,7 @@ object Theme {
         columns: Int,
         onReachEnd: ((position: Int, isNewPress: Boolean) -> Unit)? = null,
         onManualScroll: (() -> Unit)? = null,
+        onExitLeft: (() -> Unit)? = null,
         header: () -> View?,
     ) {
         grid.setNumColumns(columns)
@@ -507,7 +515,15 @@ object Theme {
                         position
                     } else minOf(nextRow + column, count - 1)
                 }
-                KeyEvent.KEYCODE_DPAD_LEFT -> (if (position % columns == 0) position else position - 1).also { preferredColumn = it % columns }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    // 侧栏布局（我的夸克）：第一列再按左应回到左侧导航栏，而不是被网格吞掉。
+                    if (position % columns == 0 && onExitLeft != null) {
+                        preferredColumn = 0
+                        onExitLeft.invoke()
+                        return@setOnKeyInterceptListener true
+                    }
+                    (if (position % columns == 0) position else position - 1).also { preferredColumn = it % columns }
+                }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> (if (position % columns == columns - 1) position else minOf(position + 1, count - 1)).also { preferredColumn = it % columns }
                 else -> return@setOnKeyInterceptListener false
             }
@@ -867,6 +883,7 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
     private var boundApp: PandaTvApp? = null
     private var boundImageUrl: String? = null
     private var alternateImageUrl: String? = null
+    private var boundAllowExternal = false
 
     init {
         orientation = LinearLayout.VERTICAL
@@ -962,9 +979,17 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         }
     }
 
-    fun bind(app: PandaTvApp, item: MediaItem, subtitleOverride: String? = null, progressPct: Int? = null, statusOverride: String? = null) {
+    fun bind(
+        app: PandaTvApp,
+        item: MediaItem,
+        subtitleOverride: String? = null,
+        progressPct: Int? = null,
+        statusOverride: String? = null,
+        allowExternalImage: Boolean = false,
+    ) {
         tag = item.id
         boundApp = app
+        boundAllowExternal = allowExternalImage
         boundImageUrl = if (wide) Rules.wideImage(item) else item.poster ?: item.backdrop
         alternateImageUrl = (if (wide) item.poster else item.backdrop)?.takeIf { it != boundImageUrl }
         if (fallbackTv.text.toString() != item.title) fallbackTv.text = item.title
@@ -1015,14 +1040,14 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
     private fun loadArt() {
         val loader = boundApp?.images ?: return
         fallbackTv.visibility = View.VISIBLE
-        loader.load(image, boundImageUrl, imgWidth, imgHeight) { ok ->
+        loader.load(image, boundImageUrl, imgWidth, imgHeight, onResult = { ok ->
             if (ok) fallbackTv.visibility = View.INVISIBLE
             else if (alternateImageUrl != null) {
                 boundImageUrl = alternateImageUrl
                 alternateImageUrl = null
                 loadArt()
             }
-        }
+        }, allowExternal = boundAllowExternal)
     }
 
     override fun onAttachedToWindow() {

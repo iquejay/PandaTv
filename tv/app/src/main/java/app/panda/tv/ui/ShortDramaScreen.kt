@@ -2,10 +2,14 @@ package app.panda.tv.ui
 
 import android.content.Context
 import android.graphics.Color
+import android.text.InputFilter
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -21,12 +25,16 @@ import app.panda.tv.shortline.ShortLineKey
 import app.panda.tv.shortline.ShortLineRuntime
 import app.panda.tv.shortline.ShortLineStatus
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -70,18 +78,19 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
 
     private val items = ArrayList<MediaItem>()
+    private val sourceItems = ArrayList<MediaItem>()
     private val adapter = GridAdapter()
     private val lineBtn = Theme.pillButton(ctx, "线路 ›", padH = 14, padV = 7, sp = 13.5f).apply {
         setOnClickListener { openPanel() }
+    }
+    private val searchBtn = Theme.pillButton(ctx, "搜索 ›", padH = 14, padV = 7, sp = 13.5f).apply {
+        setOnClickListener { openSearchOverlay() }
     }
     private val redChip = Theme.pillButton(ctx, "红果", padH = 14, padV = 7, sp = 13.5f, primary = true).apply {
         isFocusable = false
         isFocusableInTouchMode = false
     }
-    private val allChip = Theme.pillButton(ctx, "全部", padH = 14, padV = 7, sp = 13.5f, quiet = true).apply {
-        isFocusable = false
-        isFocusableInTouchMode = false
-    }
+    private val filterChips = LinkedHashMap<FilterMode, LinearLayout>()
 
     private var loading = false
     private var loadJob: Job? = null
@@ -89,19 +98,39 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private var probedAt = 0L
     private var destroyed = false
     private var panel: View? = null
+    private var searchOverlay: View? = null
     private val panelStatus = LinkedHashMap<ShortLineKey, TextView>()
     private var sourceMode = MODE_LINE
+    private var filterMode = FilterMode.ALL
+    private var searchQuery = ""
     private var qrOverlay: View? = null
     private val shareItems = HashMap<String, MediaHit>()
+    private val posterCache = HashMap<String, String?>()
 
     override val view: View get() = root
 
     init {
-        barRow.addView(allChip)
+        for (mode in FilterMode.entries) {
+            val chip = Theme.pillButton(ctx, mode.label, padH = 14, padV = 7, sp = 13.5f, quiet = true).apply {
+                setOnClickListener {
+                    filterMode = mode
+                    applyDisplay()
+                    refreshHeader()
+                    requestFocus()
+                }
+            }
+            filterChips[mode] = chip
+            barRow.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (filterChips.size > 1) leftMargin = Theme.dp(ctx, 8)
+            })
+        }
         barRow.addView(redChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             leftMargin = Theme.dp(ctx, 8)
         })
         barRow.addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        barRow.addView(searchBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            rightMargin = Theme.dp(ctx, 8)
+        })
         barRow.addView(lineBtn)
         headerWrap.addView(barRow)
         grid.adapter = adapter
@@ -135,6 +164,10 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             closeQr()
             return true
         }
+        if (searchOverlay != null) {
+            closeSearchOverlay()
+            return true
+        }
         if (panel != null) {
             closePanel()
             return true
@@ -155,7 +188,77 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
 
     private fun refreshHeader() {
+        // 筛选行只在当前线路数据源内过滤；「已转存」仅「我的夸克转存」显示，「热播 / 最新」仅在线上源显示。
         redChip.visibility = if (sourceMode == MODE_LINE && runtime.activeKey() != null) View.VISIBLE else View.GONE
+        val visible = filterChips.filter { (mode, _) ->
+            when (mode) {
+                FilterMode.SAVED -> sourceMode == MODE_QUARK
+                FilterMode.HOT, FilterMode.NEW -> sourceMode != MODE_QUARK
+                else -> true
+            }
+        }
+        if (filterMode !in visible) filterMode = FilterMode.ALL
+        (searchBtn.getChildAt(0) as? TextView)?.text = if (searchQuery.isEmpty()) "搜索 ›" else "搜索「${searchQuery.take(6)}」×"
+        for ((mode, chip) in filterChips) {
+            chip.visibility = if (mode in visible) View.VISIBLE else View.GONE
+            val active = filterMode == mode
+            val tv = when (chip.getChildAt(0)) {
+                is TextView -> chip.getChildAt(0) as TextView
+                else -> null
+            }
+            if (tv != null) {
+                tv.setTextColor(if (active) Theme.INK_950 else Theme.PAPER_70)
+            }
+            chip.background = if (active) Theme.box(Theme.PAPER_100, Theme.PAPER_100, radiusDp = 999, ctx = ctx)
+            else Theme.focusBox(ctx, normalBg = Color.TRANSPARENT, focusedBg = Theme.FILL_2, normalStroke = 0, radiusDp = 999)
+        }
+    }
+
+    /** 在当前线路数据源内按筛选条件与搜索词过滤，不跨线路聚合。 */
+    private fun applyDisplay() {
+        val savedTitles = if (filterMode == FilterMode.SAVED) {
+            nav.app.tvBox.transferRecords().map { it.savedName }.toHashSet()
+        } else emptySet()
+        val filtered = when (filterMode) {
+            FilterMode.ALL -> sourceItems
+            FilterMode.HOT -> sourceItems.take(24)
+            FilterMode.NEW -> sourceItems.asReversed()
+            FilterMode.SAVED -> sourceItems.filter { item -> savedTitles.any { it.contains(item.title) || item.title.contains(it) } }
+        }
+        val shown = if (searchQuery.isEmpty()) filtered else filtered.filter { it.title.contains(searchQuery, ignoreCase = true) }
+        items.clear()
+        items.addAll(shown)
+        adapter.notifyDataSetChanged()
+        if (items.isEmpty()) showEmpty() else clearOverlay()
+        refreshHeader()
+    }
+
+    /** 转存记录 / 公开分享没有自带封面时，按清洗片名 best-effort 回填豆瓣海报（带内存缓存）。 */
+    private suspend fun fillPosters(source: List<MediaItem>): List<MediaItem> {
+        val missing = source.indices.filter { source[it].poster.isNullOrBlank() }.take(12)
+        if (missing.isEmpty()) return source
+        val out = source.toMutableList()
+        val gate = Semaphore(3)
+        coroutineScope {
+            val jobs = missing.map { idx ->
+                async {
+                    gate.withPermit {
+                        val title = app.panda.tv.tvbox.QuarkNameNormalizer.cleanTitle(source[idx].title).ifBlank { source[idx].title }
+                        val cached = synchronized(posterCache) { posterCache[title] }
+                        if (synchronized(posterCache) { posterCache.containsKey(title) }) return@withPermit cached
+                        val found = runCatching { nav.app.douban.suggest(title) }.getOrNull()
+                            ?.firstOrNull { it.poster != null && (it.title.contains(title) || title.contains(it.title)) }?.poster
+                        synchronized(posterCache) { posterCache[title] = found }
+                        found
+                    }
+                }
+            }
+            missing.forEachIndexed { n, idx ->
+                val poster = jobs[n].await()
+                if (!poster.isNullOrBlank()) out[idx] = out[idx].copy(poster = poster)
+            }
+        }
+        return out
     }
 
     private fun probeAndLoad() {
@@ -179,7 +282,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             try {
                 val mapped: List<MediaItem> = when (sourceMode) {
                     MODE_QUARK -> withContext(Dispatchers.IO) {
-                        nav.app.tvBox.transferRecords().map { r ->
+                        val list = nav.app.tvBox.transferRecords().map { r ->
                             MediaItem(
                                 id = r.itemId,
                                 title = r.itemTitle.ifBlank { r.savedName }.ifBlank { "未命名" },
@@ -188,35 +291,34 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                                 year = null,
                             )
                         }
+                        fillPosters(list)
                     }
                     MODE_SHARE -> {
+                        val keyword = searchQuery.ifBlank { WALL_KEYWORD }
                         val hits = withContext(Dispatchers.IO) {
-                            runCatching { nav.app.tvBox.shareSearch.search(WALL_KEYWORD, 1).getOrNull() }.getOrNull().orEmpty()
+                            runCatching { nav.app.tvBox.shareSearch.search(keyword, 1).getOrNull() }.getOrNull().orEmpty()
                         }
                         shareItems.clear()
                         hits.forEach { hit -> shareItems["share-tmp:${hit.id}"] = hit }
-                        hits.map { hit -> MediaItem(id = "share-tmp:${hit.id}", title = hit.title, type = MediaType.TV, genres = emptyList(), year = null) }
+                        fillPosters(hits.map { hit -> MediaItem(id = "share-tmp:${hit.id}", title = hit.title, type = MediaType.TV, genres = emptyList(), year = null) })
                     }
                     else -> {
                         val key = runtime.activeKey() ?: runtime.preferredKey()
                         val source = runtime.sourceFor(key)
+                        val keyword = searchQuery.ifBlank { WALL_KEYWORD }
                         val list = if (source == null) emptyList() else withContext(Dispatchers.IO) {
-                            runCatching { source.search(WALL_KEYWORD, 1) }.getOrNull().orEmpty()
+                            runCatching { source.search(keyword, 1) }.getOrNull().orEmpty()
                         }
                         list.map { ShortDramaRoute.toMediaItem(key, it) }
                     }
                 }
                 if (destroyed) return@launch
                 if (sourceMode == MODE_LINE) mapped.forEach { ShortDramaCatalog.remember(it) }
-                items.clear()
-                items.addAll(mapped)
-                adapter.notifyDataSetChanged()
-                refreshHeader()
-                if (items.isEmpty()) {
-                    showEmpty()
-                } else {
-                    clearOverlay()
-                    if (!grid.hasFocus() && !barRow.hasFocus()) grid.post { if (!destroyed && !root.hasFocus()) grid.requestFocus() }
+                sourceItems.clear()
+                sourceItems.addAll(mapped)
+                applyDisplay()
+                if (items.isNotEmpty() && !grid.hasFocus() && !barRow.hasFocus()) {
+                    grid.post { if (!destroyed && !root.hasFocus()) grid.requestFocus() }
                 }
             } finally {
                 loading = false
@@ -231,16 +333,23 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
     private fun showEmpty() {
         clearOverlay()
-        val msg = when (sourceMode) {
-            MODE_QUARK -> "还没有转存的短剧：在详情页「网盘源」或搜索「网盘分享」里转存后会出现在这里"
-            MODE_SHARE -> "网盘分享里暂时没搜到短剧，稍后重试"
+        val msg = when {
+            searchQuery.isNotEmpty() -> "没有找到「$searchQuery」相关的短剧，试试其他关键词"
+            sourceMode == MODE_QUARK -> "还没有转存的短剧：在详情页「网盘源」或搜索「网盘分享」里转存后会出现在这里"
+            sourceMode == MODE_SHARE -> "网盘分享里暂时没搜到短剧，稍后重试"
             else -> "短剧线路暂时不可用，稍后会自动重试"
         }
-        val action = if (sourceMode == MODE_LINE) "重试" else "刷新"
+        val action = if (searchQuery.isNotEmpty()) "清除搜索" else if (sourceMode == MODE_LINE) "重试" else "刷新"
         contentBox.addView(
             Theme.emptyOrErrorBox(ctx, msg, action, onRetry = {
-                if (sourceMode == MODE_LINE) probedAt = 0L
-                loadWall()
+                if (searchQuery.isNotEmpty()) {
+                    searchQuery = ""
+                    filterMode = FilterMode.ALL
+                    loadWall()
+                } else {
+                    if (sourceMode == MODE_LINE) probedAt = 0L
+                    loadWall()
+                }
             }),
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
         )
@@ -252,6 +361,94 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             val child = contentBox.getChildAt(i)
             if (child !== grid) contentBox.removeViewAt(i) else i++
         }
+    }
+
+    // ------------------------------------------------------------------ 短剧页内搜索
+
+    private fun openSearchOverlay() {
+        if (searchOverlay != null || destroyed) return
+        val overlay = FrameLayout(ctx).apply {
+            setBackgroundColor(Theme.SCRIM)
+            isClickable = true
+        }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Theme.box(Theme.INK_900, Theme.LINE_2, radiusDp = 18, ctx = ctx)
+            setPadding(Theme.dp(ctx, 24), Theme.dp(ctx, 20), Theme.dp(ctx, 24), Theme.dp(ctx, 18))
+        }
+        card.addView(Theme.label(ctx, "搜索短剧", sp = 18f, color = Theme.PAPER_100, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = Theme.dp(ctx, 12)
+            }
+        })
+        val input = EditText(ctx).apply {
+            hint = "输入剧名关键词，确认键搜索"
+            setHintTextColor(Theme.PAPER_52)
+            setTextColor(Theme.PAPER_100)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 16f))
+            isSingleLine = true
+            filters = arrayOf(InputFilter.LengthFilter(50))
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setText(searchQuery)
+            setSelection(searchQuery.length)
+            setPadding(Theme.dp(ctx, 16), Theme.dp(ctx, 10), Theme.dp(ctx, 16), Theme.dp(ctx, 10))
+            background = Theme.focusBox(ctx, Theme.INK_850, Theme.INK_850, Theme.LINE_2, radiusDp = 10)
+        }
+        card.addView(input, LinearLayout.LayoutParams(Theme.dp(ctx, 560), ViewGroup.LayoutParams.WRAP_CONTENT))
+        val actions = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, Theme.dp(ctx, 14), 0, 0)
+        }
+        val submit = Theme.pillButton(ctx, "搜索", primary = true, padH = 18, padV = 7)
+        val clear = Theme.pillButton(ctx, if (searchQuery.isEmpty()) "取消" else "清除搜索", padH = 16, padV = 7, quiet = true)
+        actions.addView(clear, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = Theme.dp(ctx, 10) })
+        actions.addView(submit)
+        card.addView(actions)
+        overlay.addView(card, FrameLayout.LayoutParams(Theme.dp(ctx, 660), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        root.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        searchOverlay = overlay
+
+        fun submit() {
+            searchQuery = input.text.toString().trim()
+            filterMode = FilterMode.ALL
+            // 提交后焦点交给结果海报墙：若还给「搜索」按钮，同一个确认键的 ACTION_UP 会把浮层重新点开。
+            closeSearchOverlay(focusSearch = false)
+            loadWall()
+            grid.post { if (!destroyed && searchOverlay == null && grid.isAttachedToWindow) grid.requestFocus() }
+        }
+        submit.setOnClickListener { submit() }
+        clear.setOnClickListener {
+            val hadQuery = searchQuery.isNotEmpty()
+            if (hadQuery) {
+                searchQuery = ""
+                filterMode = FilterMode.ALL
+            }
+            closeSearchOverlay()
+            if (hadQuery) loadWall()
+        }
+        input.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_SEARCH || action == EditorInfo.IME_ACTION_DONE) {
+                submit()
+                true
+            } else false
+        }
+        input.setOnKeyListener { _, code, event ->
+            if (event.action == KeyEvent.ACTION_DOWN && (code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_DPAD_CENTER)) {
+                submit()
+                true
+            } else false
+        }
+        input.post { if (searchOverlay === overlay) input.requestFocus() }
+    }
+
+    private fun closeSearchOverlay(focusSearch: Boolean = true) {
+        val overlay = searchOverlay ?: return
+        searchOverlay = null
+        val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(overlay.windowToken, 0)
+        root.removeView(overlay)
+        if (focusSearch) searchBtn.requestFocus()
     }
 
     // ------------------------------------------------------------------ 线路面板（S15）
@@ -345,6 +542,8 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 return@setOnClickListener
             }
             sourceMode = mode
+            filterMode = FilterMode.ALL
+            searchQuery = ""
             closePanel()
             refreshHeader()
             if (mode == MODE_LINE && runtime.activeKey() == null) probeAndLoad() else loadWall()
@@ -509,7 +708,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
         override fun onBindViewHolder(holder: VH, position: Int) {
             val item = items[position]
-            holder.card.bind(nav.app, item)
+            holder.card.bind(nav.app, item, allowExternalImage = true)
             holder.card.setOnClickListener {
                 if (sourceMode == MODE_SHARE) playShare(item.id) else nav.openPlayer(item.id)
             }
@@ -538,6 +737,10 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             ShortDramaCatalog.remember(transfer.item)
             nav.openPlayer(transfer.item.id)
         }
+    }
+
+    private enum class FilterMode(val label: String) {
+        ALL("全部"), HOT("热播"), NEW("最新"), SAVED("已转存"),
     }
 
     private companion object {

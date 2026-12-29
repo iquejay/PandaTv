@@ -96,6 +96,10 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private var recentOverlayCard: LinearLayout? = null
     private var recentFocusTarget: View? = null
     private var currentKindButton: View? = null
+    /** 左栏重绘后要恢复焦点的行键；保证「左栏切换右栏」时焦点不跳走。 */
+    private var focusLeftKey: String? = null
+    /** 仅从右栏内部动作（空态按钮、重试等）切视图时才把焦点交给右栏内容。 */
+    private var focusContentOnRender = false
     private var destroyed = false
     // 批量选择（S3 §4.11.6）：「已转存记录」与「目录内容区」都可按菜单键进入多选；selected 存 fid（转存记录为 topFid，目录区为条目 fid）。
     private var selecting = false
@@ -127,7 +131,8 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         val bodyRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        bodyRow.addView(leftScroll, LinearLayout.LayoutParams(Theme.dp(ctx, 330), LinearLayout.LayoutParams.MATCH_PARENT))
+        // §4.7：1920×1080 下左栏 380px（190dp × unit 2），右栏留给海报墙。
+        bodyRow.addView(leftScroll, LinearLayout.LayoutParams(Theme.dp(ctx, 190), LinearLayout.LayoutParams.MATCH_PARENT))
         bodyRow.addView(View(ctx).apply { setBackgroundColor(Theme.LINE_2) }, LinearLayout.LayoutParams(1, LinearLayout.LayoutParams.MATCH_PARENT))
         bodyRow.addView(contentBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
         root.addView(bodyRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -336,17 +341,49 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             if (trailing != null) addView(Theme.label(ctx, trailing, sp = 12f, color = Theme.PAPER_52))
             setOnClickListener { onClick() }
+            // 触摸点选一次即切换右栏（不依赖第二次点击或确认键），同时保留 ACTION_DOWN 的焦点。
+            setOnTouchListener { v, ev ->
+                if (ev.action == android.view.MotionEvent.ACTION_UP) {
+                    v.performClick()
+                    true
+                } else false
+            }
         }
         return row
     }
 
+    private fun kindKey(kind: ViewKind): String = when (kind) {
+        ViewKind.Recent -> "recent"
+        ViewKind.Transfers -> "transfers"
+        is ViewKind.Dir -> "dir:${kind.fid}"
+    }
+
+    private fun focusLeftRow(key: String?) {
+        focusLeftKey = key
+        val target = leftCol.findViewWithTag<View>(key) ?: return
+        target.post { if (!destroyed && target.isShown) target.requestFocus() }
+    }
+
     private fun renderLeft() {
+        val rows = ArrayList<Pair<String, View>>()
         leftCol.removeAllViews()
         val records = tvBox.transferRecords()
-        leftCol.addView(leftRow("最近观看", 0, kind is ViewKind.Recent) { showKind(ViewKind.Recent) })
-        leftCol.addView(leftRow("已转存记录", 0, kind is ViewKind.Transfers, trailing = records.size.toString().takeIf { it != "0" }) {
+        fun add(key: String, text: String, depth: Int, selected: Boolean, trailing: String? = null, onKey: (Int) -> Boolean = { false }, onClick: () -> Unit) {
+            val row = leftRow(text, depth, selected, trailing, onClick).apply {
+                tag = key
+                setOnKeyListener { _, code, event ->
+                    if (event.action == KeyEvent.ACTION_DOWN && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                        onKey(code)
+                    } else false
+                }
+            }
+            rows.add(key to row)
+            leftCol.addView(row)
+        }
+        add("recent", "最近观看", 0, kind is ViewKind.Recent) { showKind(ViewKind.Recent) }
+        add("transfers", "已转存记录", 0, kind is ViewKind.Transfers, trailing = records.size.toString().takeIf { it != "0" }) {
             showKind(ViewKind.Transfers)
-        })
+        }
         leftCol.addView(Theme.label(ctx, "我的网盘", sp = 12.5f, color = Theme.PAPER_52, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 setMargins(Theme.dp(ctx, 20), Theme.dp(ctx, 14), 0, Theme.dp(ctx, 6))
@@ -357,14 +394,38 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             val isOpen = fid == "0" || fid in expanded
             val current = (kind as? ViewKind.Dir)?.fid == fid
             val arrow = if (fid == "0") "▾ " else if (isOpen) "▾ " else "▸ "
-            leftCol.addView(leftRow("$arrow$name", depth, current) {
-                if (fid != "0" && !isOpen) expandDir(fid) else selectDir(fid, name)
-            })
+            val childFids = dirCache[fid].orEmpty().filter { it.dir }.map { it.fid }
+            add("dir:$fid", "$arrow$name", depth, current, onKey = { code ->
+                if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    if (!isOpen) {
+                        expandDir(fid, focusFirstChild = true)
+                    } else {
+                        childFids.firstOrNull()?.let { focusLeftRow("dir:$it") }
+                    }
+                    true
+                } else {
+                    if (isOpen && fid != "0") {
+                        expanded.remove(fid)
+                        rebuildTree()
+                        renderLeft()
+                        focusLeftRow("dir:$fid")
+                    } else if (fid != "0") {
+                        parentOf(fid)?.let { focusLeftRow("dir:$it") }
+                    }
+                    true
+                }
+            }) {
+                // OK 一步选中并刷新右侧内容区；未展开的目录同时展开，焦点留在左栏当前行。
+                focusLeftKey = "dir:$fid"
+                selectDir(fid, name)
+            }
         }
-        val kindKey = kind
-        if (kindKey is ViewKind.Dir) {
-            // 选中目录节点本身可能在滚动区外，不强行滚动
-        }
+        val selectedKey = focusLeftKey ?: kindKey(kind)
+        currentKindButton = rows.firstOrNull { it.first == kindKey(kind) }?.second
+        // 重绘后焦点回到原左栏行；若该行不存在（例如节点被折叠），退回到当前选中视图行。
+        val restoreKey = selectedKey.takeIf { rows.any { r -> r.first == it } } ?: kindKey(kind)
+        val restoreTarget = leftCol.findViewWithTag<View>(restoreKey)
+        restoreTarget?.post { if (!destroyed && restoreTarget.isShown) restoreTarget.requestFocus() }
     }
 
     private fun expandedDepth(fid: String): Int {
@@ -401,11 +462,18 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         treeNodes = out
     }
 
-    private fun expandDir(fid: String) {
-        if (fid in expanded) return
+    private fun expandDir(fid: String, focusFirstChild: Boolean = false) {
+        if (fid in expanded) {
+            if (focusFirstChild) dirCache[fid].orEmpty().filter { it.dir }.firstOrNull()?.let { focusLeftRow("dir:${it.fid}") }
+            return
+        }
         expanded.add(fid)
+        focusLeftKey = "dir:$fid"
         if (dirCache.containsKey(fid)) {
-            rebuildTree(); renderLeft(); return
+            rebuildTree()
+            renderLeft()
+            if (focusFirstChild) dirCache[fid].orEmpty().filter { it.dir }.firstOrNull()?.let { focusLeftRow("dir:${it.fid}") }
+            return
         }
         scope.launch {
             val list = withContext(Dispatchers.IO) { tvBox.quarkList(fid) }
@@ -413,15 +481,18 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             if (list == null) {
                 expanded.remove(fid)
                 nav.toast("目录读取失败，稍后再试")
+                renderLeft()
                 return@launch
             }
             dirCache[fid] = list
             rebuildTree()
             renderLeft()
+            if (focusFirstChild) list.filter { it.dir }.firstOrNull()?.let { focusLeftRow("dir:${it.fid}") }
         }
     }
 
-    private fun selectDir(fid: String, name: String) {
+    private fun selectDir(fid: String, name: String, toContent: Boolean = false) {
+        focusLeftKey = "dir:$fid"
         if (fid != "0" && fid !in expanded) {
             expanded.add(fid)
             scope.launch {
@@ -433,11 +504,9 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 rebuildTree()
                 renderLeft()
             }
-        } else {
-            renderLeft()
         }
         val path = buildPath(fid, name)
-        showKind(ViewKind.Dir(fid, path))
+        showKind(ViewKind.Dir(fid, path), toContent = toContent)
     }
 
     private fun buildPath(fid: String, name: String): List<Pair<String, String>> {
@@ -454,9 +523,11 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
     // ---------------------------------------------------------------- 右栏
 
-    private fun showKind(next: ViewKind) {
+    private fun showKind(next: ViewKind, toContent: Boolean = false) {
         if (kind !== next) exitSelection()
         kind = next
+        focusLeftKey = kindKey(next)
+        focusContentOnRender = toContent
         renderLeft()
         loadJob?.cancel()
         contentBox.removeAllViews()
@@ -465,9 +536,11 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             is ViewKind.Transfers -> renderTransfers()
             is ViewKind.Dir -> renderDir(next)
         }
+        focusContentOnRender = false
     }
 
     private fun focusFirstContent(view: View?) {
+        if (!focusContentOnRender) return
         view?.post { if (!destroyed && view.isShown) view.requestFocus() }
     }
 
@@ -488,7 +561,7 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         recentGroups.sortByDescending { it.entries.first().second.at }
         if (recentGroups.isEmpty()) {
             contentBox.addView(emptyBox("还没有看过网盘视频", "从「已转存记录」或目录里选一个视频播放后，会出现在这里", "去已转存记录") {
-                showKind(ViewKind.Transfers)
+                showKind(ViewKind.Transfers, toContent = true)
             }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             return
         }
@@ -497,7 +570,9 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             setHorizontalSpacing(m.gridGapH)
             setVerticalSpacing(m.gridGapV)
             setPadding(m.pageH, Theme.dp(ctx, 8), m.pageH, Theme.dp(ctx, 10))
-            Theme.bindGridHeaderNavigation(this, cols, onManualScroll = {}) { currentKindButton }
+            Theme.bindGridHeaderNavigation(this, cols, onManualScroll = {}, onExitLeft = {
+                currentKindButton?.let { btn -> if (btn.isAttachedToWindow) btn.requestFocus() }
+            }) { currentKindButton }
             adapter = RecentAdapter().also { recentAdapter = it }
         }
         recentGrid = grid
@@ -1007,6 +1082,7 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
 
     private fun renderDir(dir: ViewKind.Dir) {
+        val toContent = focusContentOnRender
         contentBox.removeAllViews()
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(m.pageH, Theme.dp(ctx, 8), m.pageH, Theme.dp(ctx, 20)) }
         // 面包屑（多选时隐藏，避免误点切目录丢勾选）
@@ -1014,7 +1090,7 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             val crumbs = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             for ((fid, name) in dir.path) {
                 val chip = Theme.pillButton(ctx, name, padH = 10, padV = 5, sp = 12.5f, quiet = fid != dir.fid).apply {
-                    setOnClickListener { selectDir(fid, name) }
+                    setOnClickListener { selectDir(fid, name, toContent = true) }
                 }
                 crumbs.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     rightMargin = Theme.dp(ctx, 6)
@@ -1036,13 +1112,13 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 val list = withContext(Dispatchers.IO) { tvBox.quarkList(dir.fid) }
                 if (destroyed) return@launch
                 if (list == null) {
-                    contentBox.addView(emptyBox("目录读取失败", "可能是网络问题，或夸克登录已失效", "重试") { showKind(dir) },
+                    contentBox.addView(emptyBox("目录读取失败", "可能是网络问题，或夸克登录已失效", "重试") { showKind(dir, toContent = true) },
                         FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                     return@launch
                 }
                 dirCache[dir.fid] = list
                 rebuildTree(); renderLeft()
-                showKind(dir)
+                showKind(dir, toContent = toContent)
             }
             return
         }
@@ -1053,7 +1129,7 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             exitSelection()
             contentBox.addView(emptyBox("这个目录里没有视频文件", "只看视频，最多往里找 4 层；可以刷新或返回上一级", "刷新") {
                 dirCache.remove(dir.fid)
-                showKind(dir)
+                showKind(dir, toContent = true)
             }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             return
         }
@@ -1086,7 +1162,7 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                     toggleSelected(d.fid) { renderDir(dir) }
                 } else {
                     expanded.add(d.fid)
-                    selectDir(d.fid, d.name)
+                    selectDir(d.fid, d.name, toContent = true)
                 }
             }
             if (selecting) row.isSelected = d.fid in selected
@@ -1135,7 +1211,7 @@ internal class MyQuarkScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                                 rebuildTree()
                                 nav.toast("已删除 ${fids.size} 项")
                                 renderLeft()
-                                showKind(dir)
+                                showKind(dir, toContent = true)
                             } else {
                                 nav.toast("删除失败，原位置未改动，请稍后再试")
                             }
