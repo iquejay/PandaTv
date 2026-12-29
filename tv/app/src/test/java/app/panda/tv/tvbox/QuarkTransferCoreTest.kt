@@ -159,6 +159,57 @@ class QuarkTransferCoreTest {
     }
 
     @Test
+    fun shortDramaTransferFilterExcludesNonShortDramaContent() {
+        // 分类字段为「短剧」→ 短剧
+        val savedShort = QuarkTransferStore.Record(itemId = "share:1", savedName = "闪婚后", topFid = "t1", category = QuarkSaveLayout.DIR_SHORT)
+        assertTrue(QuarkSaveLayout.isShortDramaTransfer(savedShort))
+        // 旧记录（无 category 字段）：标题带「短剧 / 微短剧」→ 短剧
+        val legacyShort = QuarkTransferStore.Record(itemId = "share:2", savedName = "霸总的契约新娘 短剧", topFid = "t2")
+        assertTrue(QuarkSaveLayout.isShortDramaTransfer(legacyShort))
+        val legacyMicro = QuarkTransferStore.Record(itemId = "share:3", itemTitle = "微短剧合集", topFid = "t3")
+        assertTrue(QuarkSaveLayout.isShortDramaTransfer(legacyMicro))
+        // 电影 / 电视剧 / 综艺等非短剧转存一律不混入
+        val movie = QuarkTransferStore.Record(itemId = "db-1", itemTitle = "满江红", savedName = "沈腾2023满江红（2023）", topFid = "t4", category = QuarkSaveLayout.DIR_MOVIE)
+        assertFalse(QuarkSaveLayout.isShortDramaTransfer(movie))
+        val legacyMovie = QuarkTransferStore.Record(itemId = "db-2", itemTitle = "满江红", savedName = "满江红 4K", topFid = "t5")
+        assertFalse(QuarkSaveLayout.isShortDramaTransfer(legacyMovie))
+        val tv = QuarkTransferStore.Record(itemId = "db-3", itemTitle = "九门", savedName = "九门(2026)全30集", topFid = "t6", category = QuarkSaveLayout.DIR_TV)
+        assertFalse(QuarkSaveLayout.isShortDramaTransfer(tv))
+    }
+
+    @Test
+    fun shareTitleShortDramaJudgement() {
+        assertTrue(QuarkSaveLayout.isShortDramaShareTitle("【短剧】总裁的替身新娘 全80集"))
+        assertTrue(QuarkSaveLayout.isShortDramaShareTitle("微短剧 甜宠合集"))
+        assertFalse(QuarkSaveLayout.isShortDramaShareTitle("满江红 (2023) 4K60帧"))
+        assertFalse(QuarkSaveLayout.isShortDramaShareTitle("九门 全30集"))
+        assertFalse(QuarkSaveLayout.isShortDramaShareTitle(null))
+    }
+
+    @Test
+    fun transferStorePersistsCategoryField() {
+        val dir = Files.createTempDirectory("quark-store-cat").toFile()
+        val file = File(dir, "quark-transfers.json")
+        val store = QuarkTransferStore(file)
+        store.put(
+            QuarkTransferStore.Record(
+                itemId = "share:9",
+                itemTitle = "闪婚",
+                savedName = "闪婚",
+                topFid = "fid-9",
+                savedAt = 99L,
+                category = QuarkSaveLayout.DIR_SHORT,
+            ),
+        )
+        val record = QuarkTransferStore(file).get("share:9")
+        assertNotNull(record)
+        assertEquals(QuarkSaveLayout.DIR_SHORT, record!!.category)
+        // 旧文件没有 category 字段 → 读为空串（由标题兜底判定）
+        assertEquals("", QuarkTransferStore.Record(itemId = "x").category)
+        dir.deleteRecursively()
+    }
+
+    @Test
     fun scoreNameToleratesPunctuation() {
         assertEquals(3, QuarkOwnLookup.scoreName("满江红·2023", "满江红2023"))
         assertEquals(2, QuarkOwnLookup.scoreName("沈腾2023满江红（2023）", "满江红"))

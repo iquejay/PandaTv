@@ -87,6 +87,19 @@ class ShortDramaLocalTest {
     private val sampleItem = ShortLineItem(id = "7001", title = "闪婚", cover = "https://img/a.jpg", episodes = 3)
 
     @Test
+    fun routeCarriesFeedCategoryIntoGenres() {
+        val hot = ShortDramaRoute.toMediaItem(ShortLineKey.LOCAL_B, sampleItem.copy(category = ShortLineCategories.HOT))
+        assertEquals(listOf(ShortLineCategories.HOT), hot.genres)
+        val cat = ShortDramaRoute.toMediaItem(ShortLineKey.LOCAL_B, sampleItem.copy(category = "霸总"))
+        assertEquals(listOf("霸总"), cat.genres)
+        val plain = ShortDramaRoute.toMediaItem(ShortLineKey.LOCAL_B, sampleItem)
+        assertTrue(plain.genres.isEmpty())
+        // 分类词与分类 chip 对齐，且互不重复
+        assertEquals(6, ShortLineCategories.KEYWORDS.size)
+        assertEquals(ShortLineCategories.KEYWORDS.size + ShortLineCategories.EXTRA.size, (ShortLineCategories.KEYWORDS + ShortLineCategories.EXTRA).distinct().size)
+    }
+
+    @Test
     fun routeBuildsLocalMediaItemAndDecodesBack() {
         val media = ShortDramaRoute.toMediaItem(ShortLineKey.LOCAL_B, sampleItem)
         assertTrue(ShortDramaRoute.isShortDrama(media.id))

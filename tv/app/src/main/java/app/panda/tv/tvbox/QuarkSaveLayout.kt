@@ -40,10 +40,21 @@ object QuarkSaveLayout {
         val label: String,
     )
 
-    fun isShortDrama(item: MediaItem): Boolean {
-        val hay = (listOf(item.title) + item.genres).joinToString(" ").lowercase()
-        return hay.contains("短剧") || hay.contains("微短剧")
-    }
+    private val SHORT_TITLE_RE = Regex("短剧|微短剧|迷你剧")
+
+    /** 标题是否带短剧标记（短剧 / 微短剧 / 迷你剧）。 */
+    fun isShortDramaTitle(title: String?): Boolean = !title.isNullOrBlank() && SHORT_TITLE_RE.containsMatchIn(title)
+
+    /**
+     * 转存记录是否短剧：转存落点分类为「短剧」，或（旧记录没有分类字段时）标题带短剧标记。
+     * 短剧页「我的夸克转存」只展示这里判为短剧的记录，电影 / 电视剧 / 综艺等不混入。
+     */
+    fun isShortDramaTransfer(record: QuarkTransferStore.Record): Boolean =
+        record.category == DIR_SHORT ||
+            isShortDramaTitle(record.hitTitle) || isShortDramaTitle(record.savedName) || isShortDramaTitle(record.itemTitle)
+
+    fun isShortDrama(item: MediaItem): Boolean =
+        isShortDramaTitle(item.title) || item.genres.any { isShortDramaTitle(it) }
 
     /** 条目类型 → 分类目录名；短剧（标题 / 标签含「短剧」「微短剧」）优先归「短剧」。 */
     fun categoryFor(item: MediaItem): String = when {
@@ -63,7 +74,7 @@ object QuarkSaveLayout {
     fun categoryForTitle(title: String): String {
         val t = title.trim()
         return when {
-            t.contains("短剧") || t.contains("微短剧") -> DIR_SHORT
+            isShortDramaTitle(t) -> DIR_SHORT
             t.contains("综艺") -> DIR_VARIETY
             t.contains("动漫") || t.contains("番剧") || t.contains("动画片") -> DIR_ANIME
             t.contains("纪录片") -> DIR_DOC
@@ -71,6 +82,9 @@ object QuarkSaveLayout {
             else -> DIR_MOVIE
         }
     }
+
+    /** 分享搜索结果是否短剧（短剧页「网盘公开分享」线路用）：分类判定归类为短剧即算。 */
+    fun isShortDramaShareTitle(title: String?): Boolean = isShortDramaTitle(title) || categoryForTitle(title.orEmpty()) == DIR_SHORT
 
     /** 找转存根目录：精确「PandaTV转存」→ 旧拼写「Padas转存」→ 其它名字含「转存」且非「来自：分享」的目录。 */
     fun pickRootDir(rootFiles: List<QuarkDirEntry>): QuarkDirEntry? {

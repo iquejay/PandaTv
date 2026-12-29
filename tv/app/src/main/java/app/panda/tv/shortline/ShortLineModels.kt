@@ -37,7 +37,27 @@ data class ShortLineItem(
     val year: Int? = null,
     val episodes: Int = 0,
     val playUrl: String? = null,
+    /** 条目所属分类标签（首页推荐流用：热播 / 最新 / 分类词，空串=普通推荐）。 */
+    val category: String = "",
 )
+
+/** 首页推荐流的一页：items 为本批新增条目，cursor 为继续加载下一页的游标（空串即没有更多）。 */
+data class ShortLineFeedPage(
+    val items: List<ShortLineItem> = emptyList(),
+    val cursor: String = "",
+)
+
+/** 短剧首页推荐涉及的分类词（原生 SDK 线路按这些关键词聚合；界面分类 chip 与之对应）。 */
+object ShortLineCategories {
+    /** 首屏即可切换的 6 个分类。 */
+    val KEYWORDS = listOf("霸总", "甜宠", "逆袭", "重生", "穿越", "复仇")
+
+    /** 滚动加载时继续补充的分类。 */
+    val EXTRA = listOf("战神", "闪婚", "萌宝", "神医", "虐恋", "悬疑", "豪门", "赘婿", "年代", "古装")
+
+    const val HOT = "热播"
+    const val NEW = "最新"
+}
 
 data class ShortLineEpisode(
     val number: Int,

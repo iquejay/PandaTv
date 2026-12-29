@@ -496,10 +496,19 @@ class TvBoxManager(
      * 宿主唯一转存入口 `saveToPandaTV`（§3.4）：算分类 → 建目录 → 插件 `saveShare(toPdirFid)` → 写转存记录。
      * 分类由宿主 `QuarkSaveLayout` 决定，插件只执行转存。
      */
-    suspend fun saveQuarkShare(shareId: String, pwd: String, title: String, item: MediaItem? = null): QuarkTransferStore.Record =
+    suspend fun saveQuarkShare(
+        shareId: String,
+        pwd: String,
+        title: String,
+        item: MediaItem? = null,
+        categoryOverride: String? = null,
+    ): QuarkTransferStore.Record =
         withContext(Dispatchers.IO) {
-            val target = if (item != null) QuarkSaveLayout.resolveTarget(quarkDirOps, item)
-            else QuarkSaveLayout.resolveTargetForTitle(quarkDirOps, title)
+            val target = when {
+                categoryOverride != null -> QuarkSaveLayout.resolveTargetForCategory(quarkDirOps, categoryOverride)
+                item != null -> QuarkSaveLayout.resolveTarget(quarkDirOps, item)
+                else -> QuarkSaveLayout.resolveTargetForTitle(quarkDirOps, title)
+            }
             val out = quarkAction(
                 Json.stringify(
                     mapOf(
@@ -535,6 +544,7 @@ class TvBoxManager(
                 hitId = shareId,
                 hitTitle = title,
                 savedAt = System.currentTimeMillis(),
+                category = target.category,
             )
             val evicted = quarkTransferStore.put(record)
             if (evicted != null) {
@@ -548,10 +558,16 @@ class TvBoxManager(
     /** 转存公开分享 → 本地条目（S2）：`saveQuarkShare` 成功后返回 `ql:` 条目；调用方注册到元数据表后 `nav.openPlayer(item.id)`。 */
     data class ShareTransfer(val item: MediaItem, val record: QuarkTransferStore.Record)
 
-    suspend fun transferShare(shareId: String, pwd: String, title: String): ShareTransfer = withContext(Dispatchers.IO) {
+    suspend fun transferShare(
+        shareId: String,
+        pwd: String,
+        title: String,
+        categoryOverride: String? = null,
+    ): ShareTransfer = withContext(Dispatchers.IO) {
         val clean = title.trim().ifBlank { "未命名" }
         val display = QuarkNameNormalizer.cleanTitle(clean).ifBlank { clean }
-        val type = when (QuarkSaveLayout.categoryForTitle(clean)) {
+        val category = categoryOverride ?: QuarkSaveLayout.categoryForTitle(clean)
+        val type = when (category) {
             QuarkSaveLayout.DIR_TV, QuarkSaveLayout.DIR_SHORT -> app.panda.tv.model.MediaType.TV
             QuarkSaveLayout.DIR_VARIETY -> app.panda.tv.model.MediaType.VARIETY
             QuarkSaveLayout.DIR_ANIME -> app.panda.tv.model.MediaType.ANIME
@@ -562,10 +578,10 @@ class TvBoxManager(
             id = localQuarkItemId(shareId, clean),
             title = display,
             type = type,
-            genres = emptyList(),
+            genres = if (category == QuarkSaveLayout.DIR_SHORT) listOf(QuarkSaveLayout.DIR_SHORT) else emptyList(),
             year = QuarkNameNormalizer.yearOf(clean),
         )
-        val record = saveQuarkShare(shareId, pwd, clean, item)
+        val record = saveQuarkShare(shareId, pwd, clean, item, categoryOverride = categoryOverride)
         ShareTransfer(item, record)
     }
 

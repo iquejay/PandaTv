@@ -9,9 +9,24 @@ interface ShortLineSource {
 
     suspend fun search(keyword: String, page: Int = 1): List<ShortLineItem>
 
+    /**
+     * 首页推荐流：`cursor` 为空表示首页，返回本批条目与下一页游标（空串=没有更多）。
+     * 默认实现退回关键词搜索逐页翻（网关 / 云端 / 内核线路无需扩展协议）；
+     * 原生 SDK 线路覆写为「推荐流 + 热播榜 + 新剧 + 多分类关键词」聚合。
+     */
+    suspend fun feed(cursor: String = ""): ShortLineFeedPage {
+        val page = cursor.toIntOrNull()?.takeIf { it >= 1 } ?: 1
+        val items = search(HOME_KEYWORD, page)
+        return ShortLineFeedPage(items, if (items.isEmpty()) "" else "${page + 1}")
+    }
+
     suspend fun detail(id: String): ShortLineDetail
 
     suspend fun play(id: String, episode: Int): ShortLinePlay
+
+    companion object {
+        const val HOME_KEYWORD = "短剧"
+    }
 }
 
 /** 线路探测 + 可播性校验结果（探测三连：probe → search → 首条 play 可播性校验）。 */

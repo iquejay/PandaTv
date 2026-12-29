@@ -192,6 +192,38 @@ class ShortLineCoreTest {
 
     // ------------------------------------------------------------ 起播兜底顺延
 
+    // ------------------------------------------------------------ 首页推荐流默认实现（关键词分页退回）
+
+    @Test
+    fun defaultFeedFallsBackToKeywordSearchPages() = runBlocking {
+        val pages = mapOf(
+            1 to listOf(ShortLineItem("a", "A")),
+            2 to listOf(ShortLineItem("b", "B")),
+            3 to emptyList<ShortLineItem>(),
+        )
+        val calls = ArrayList<Pair<String, Int>>()
+        val src = object : ShortLineSource {
+            override val key = ShortLineKey.GATEWAY
+            override suspend fun probe() = true
+            override suspend fun search(keyword: String, page: Int): List<ShortLineItem> {
+                calls.add(keyword to page)
+                return pages[page].orEmpty()
+            }
+            override suspend fun detail(id: String) = ShortLineDetail(id, "t")
+            override suspend fun play(id: String, episode: Int) = ShortLinePlay("https://cdn/a.mp4", "mp4")
+        }
+        val first = src.feed("")
+        assertEquals(listOf("a"), first.items.map { it.id })
+        assertEquals("2", first.cursor)
+        val second = src.feed(first.cursor)
+        assertEquals(listOf("b"), second.items.map { it.id })
+        assertEquals("3", second.cursor)
+        val third = src.feed(second.cursor)
+        assertTrue(third.items.isEmpty())
+        assertEquals("", third.cursor)
+        assertEquals(listOf(ShortLineSource.HOME_KEYWORD to 1, ShortLineSource.HOME_KEYWORD to 2, ShortLineSource.HOME_KEYWORD to 3), calls)
+    }
+
     @Test
     fun playBridgeFallsBackToNextLineWithSameEpisode() = runBlocking {
         var now = 0L

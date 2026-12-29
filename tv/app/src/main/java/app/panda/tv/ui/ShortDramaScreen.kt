@@ -19,8 +19,11 @@ import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
 import app.panda.tv.tvbox.MediaHit
 import app.panda.tv.tvbox.QrCodeRenderer
+import app.panda.tv.tvbox.QuarkSaveLayout
 import app.panda.tv.shortline.ShortDramaCatalog
 import app.panda.tv.shortline.ShortDramaRoute
+import app.panda.tv.shortline.ShortLineCategories
+import app.panda.tv.shortline.ShortLineFeedPage
 import app.panda.tv.shortline.ShortLineKey
 import app.panda.tv.shortline.ShortLineRuntime
 import app.panda.tv.shortline.ShortLineStatus
@@ -74,7 +77,12 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         setHorizontalSpacing(m.gridGapH)
         setVerticalSpacing(m.gridGapV)
         setPadding(m.pageH, Theme.dp(ctx, 12), m.pageH, Theme.dp(ctx, 10))
-        Theme.bindGridHeaderNavigation(this, columns = COLUMNS, onManualScroll = ::onGridScroll) { lineBtn }
+        Theme.bindGridHeaderNavigation(
+            this,
+            columns = COLUMNS,
+            onReachEnd = { _, isNewPress -> if (isNewPress) loadMore() },
+            onManualScroll = ::onGridScroll,
+        ) { lineBtn }
     }
 
     private val items = ArrayList<MediaItem>()
@@ -91,9 +99,18 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         isFocusableInTouchMode = false
     }
     private val filterChips = LinkedHashMap<FilterMode, LinearLayout>()
+    private val categoryChips = LinkedHashMap<String, LinearLayout>()
+    private val moreHint = Theme.label(ctx, "正在加载更多…", sp = 12.5f, color = Theme.PAPER_70).apply {
+        background = Theme.box(Theme.INK_900, Theme.LINE_2, radiusDp = 999, ctx = ctx)
+        setPadding(Theme.dp(ctx, 16), Theme.dp(ctx, 6), Theme.dp(ctx, 16), Theme.dp(ctx, 6))
+        visibility = View.GONE
+    }
+    private val hideHint = Runnable { moreHint.visibility = View.GONE }
 
     private var loading = false
+    private var loadingMore = false
     private var loadJob: Job? = null
+    private var moreJob: Job? = null
     private var probeJob: Job? = null
     private var probedAt = 0L
     private var destroyed = false
@@ -102,7 +119,14 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private val panelStatus = LinkedHashMap<ShortLineKey, TextView>()
     private var sourceMode = MODE_LINE
     private var filterMode = FilterMode.ALL
+    private var categoryFilter = ""
     private var searchQuery = ""
+    private var feedCursor = ""
+    private var feedHasMore = false
+    private var searchPage = 0
+    private var searchHasMore = false
+    private var sharePage = 1
+    private var shareHasMore = false
     private var qrOverlay: View? = null
     private val shareItems = HashMap<String, MediaHit>()
     private val posterCache = HashMap<String, String?>()
@@ -114,6 +138,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             val chip = Theme.pillButton(ctx, mode.label, padH = 14, padV = 7, sp = 13.5f, quiet = true).apply {
                 setOnClickListener {
                     filterMode = mode
+                    categoryFilter = ""
                     applyDisplay()
                     refreshHeader()
                     requestFocus()
@@ -122,6 +147,19 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             filterChips[mode] = chip
             barRow.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 if (filterChips.size > 1) leftMargin = Theme.dp(ctx, 8)
+            })
+        }
+        // 短剧分类 chip：红果首页按多分类聚合推荐，选中某分类只看该分类。
+        for (kw in ShortLineCategories.KEYWORDS) {
+            val chip = Theme.pillButton(ctx, kw, padH = 14, padV = 7, sp = 13.5f, quiet = true).apply {
+                setOnClickListener {
+                    selectCategory(kw)
+                    requestFocus()
+                }
+            }
+            categoryChips[kw] = chip
+            barRow.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = Theme.dp(ctx, 8)
             })
         }
         barRow.addView(redChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -138,6 +176,16 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         page.addView(headerWrap)
         page.addView(contentBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(page, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        root.addView(moreHint, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = Theme.dp(ctx, 18)
+        })
+        grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                if (dy <= 0 || loading || loadingMore || panel != null || adapter.itemCount == 0) return
+                val last = (0 until grid.childCount).map { grid.getChildAdapterPosition(grid.getChildAt(it)) }.maxOrNull() ?: -1
+                if (last >= adapter.itemCount - COLUMNS * 2) loadMore()
+            }
+        })
         refreshHeader()
     }
 
@@ -149,12 +197,16 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
     override fun onHidden() {
         loadJob?.cancel()
+        moreJob?.cancel()
         loading = false
+        loadingMore = false
+        moreHint.visibility = View.GONE
     }
 
     override fun onDestroy() {
         destroyed = true
         loadJob?.cancel()
+        moreJob?.cancel()
         probeJob?.cancel()
         scope.cancel()
     }
@@ -188,7 +240,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
 
     private fun refreshHeader() {
-        // 筛选行只在当前线路数据源内过滤；「已转存」仅「我的夸克转存」显示，「热播 / 最新」仅在线上源显示。
+        // 筛选行只在当前线路数据源内过滤；「已转存」仅「我的夸克转存」显示，分类 chip 仅线上短剧源显示。
         redChip.visibility = if (sourceMode == MODE_LINE && runtime.activeKey() != null) View.VISIBLE else View.GONE
         val visible = filterChips.filter { (mode, _) ->
             when (mode) {
@@ -198,32 +250,36 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             }
         }
         if (filterMode !in visible) filterMode = FilterMode.ALL
+        if (sourceMode != MODE_LINE) categoryFilter = ""
         (searchBtn.getChildAt(0) as? TextView)?.text = if (searchQuery.isEmpty()) "搜索 ›" else "搜索「${searchQuery.take(6)}」×"
         for ((mode, chip) in filterChips) {
             chip.visibility = if (mode in visible) View.VISIBLE else View.GONE
-            val active = filterMode == mode
-            val tv = when (chip.getChildAt(0)) {
-                is TextView -> chip.getChildAt(0) as TextView
-                else -> null
-            }
-            if (tv != null) {
-                tv.setTextColor(if (active) Theme.INK_950 else Theme.PAPER_70)
-            }
-            chip.background = if (active) Theme.box(Theme.PAPER_100, Theme.PAPER_100, radiusDp = 999, ctx = ctx)
-            else Theme.focusBox(ctx, normalBg = Color.TRANSPARENT, focusedBg = Theme.FILL_2, normalStroke = 0, radiusDp = 999)
+            styleChip(chip, active = filterMode == mode && categoryFilter.isEmpty())
+        }
+        for ((kw, chip) in categoryChips) {
+            chip.visibility = if (sourceMode == MODE_LINE) View.VISIBLE else View.GONE
+            styleChip(chip, active = categoryFilter == kw)
         }
     }
 
-    /** 在当前线路数据源内按筛选条件与搜索词过滤，不跨线路聚合。 */
+    private fun styleChip(chip: LinearLayout, active: Boolean) {
+        val tv = chip.getChildAt(0) as? TextView
+        if (tv != null) tv.setTextColor(if (active) Theme.INK_950 else Theme.PAPER_70)
+        chip.background = if (active) Theme.box(Theme.PAPER_100, Theme.PAPER_100, radiusDp = 999, ctx = ctx)
+        else Theme.focusBox(ctx, normalBg = Color.TRANSPARENT, focusedBg = Theme.FILL_2, normalStroke = 0, radiusDp = 999)
+    }
+
+    /** 在当前线路数据源内按筛选条件（分类 / 热播 / 最新 / 已转存）与搜索词过滤，不跨线路聚合。 */
     private fun applyDisplay() {
-        val savedTitles = if (filterMode == FilterMode.SAVED) {
+        val savedTitles = if (filterMode == FilterMode.SAVED && categoryFilter.isEmpty()) {
             nav.app.tvBox.transferRecords().map { it.savedName }.toHashSet()
         } else emptySet()
-        val filtered = when (filterMode) {
-            FilterMode.ALL -> sourceItems
-            FilterMode.HOT -> sourceItems.take(24)
-            FilterMode.NEW -> sourceItems.asReversed()
-            FilterMode.SAVED -> sourceItems.filter { item -> savedTitles.any { it.contains(item.title) || item.title.contains(it) } }
+        val filtered = when {
+            categoryFilter.isNotEmpty() -> sourceItems.filter { categoryFilter in it.genres }
+            filterMode == FilterMode.ALL -> sourceItems
+            filterMode == FilterMode.HOT -> sourceItems.filter { ShortLineCategories.HOT in it.genres }.ifEmpty { sourceItems.take(24) }
+            filterMode == FilterMode.NEW -> sourceItems.filter { ShortLineCategories.NEW in it.genres }.ifEmpty { sourceItems.asReversed() }
+            else -> sourceItems.filter { item -> savedTitles.any { it.contains(item.title) || item.title.contains(it) } }
         }
         val shown = if (searchQuery.isEmpty()) filtered else filtered.filter { it.title.contains(searchQuery, ignoreCase = true) }
         items.clear()
@@ -231,6 +287,46 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         adapter.notifyDataSetChanged()
         if (items.isEmpty()) showEmpty() else clearOverlay()
         refreshHeader()
+    }
+
+    /** 选中 / 取消选中分类 chip；分类暂无内容时按关键词补拉一页。 */
+    private fun selectCategory(kw: String) {
+        categoryFilter = if (categoryFilter == kw) "" else kw
+        filterMode = FilterMode.ALL
+        refreshHeader()
+        applyDisplay()
+        if (categoryFilter.isNotEmpty() && sourceItems.none { kw in it.genres }) ensureCategory(kw)
+    }
+
+    private fun ensureCategory(kw: String) {
+        if (destroyed || sourceMode != MODE_LINE || loading || loadingMore) return
+        val key = runtime.activeKey() ?: runtime.preferredKey()
+        scope.launch {
+            val source = runtime.sourceFor(key) ?: return@launch
+            val list = withContext(Dispatchers.IO) { runCatching { source.search(kw, 1) }.getOrNull().orEmpty() }
+            if (destroyed || sourceMode != MODE_LINE || searchQuery.isNotEmpty()) return@launch
+            if (list.isEmpty()) return@launch
+            val mapped = list.map { ShortDramaRoute.toMediaItem(key, it.copy(category = kw)) }
+            mapped.forEach { ShortDramaCatalog.remember(it) }
+            if (mergeItems(mapped) > 0) applyDisplay()
+        }
+    }
+
+    /** 把新条目并入 sourceItems（按 id 去重、合并分类标签），返回新增条目数。 */
+    private fun mergeItems(incoming: List<MediaItem>): Int {
+        var added = 0
+        for (item in incoming) {
+            val idx = sourceItems.indexOfFirst { it.id == item.id }
+            if (idx >= 0) {
+                val old = sourceItems[idx]
+                val merged = (old.genres + item.genres).distinct()
+                if (merged != old.genres) sourceItems[idx] = old.copy(genres = merged)
+            } else {
+                sourceItems.add(item)
+                added++
+            }
+        }
+        return added
     }
 
     /** 转存记录 / 公开分享没有自带封面时，按清洗片名 best-effort 回填豆瓣海报（带内存缓存）。 */
@@ -278,38 +374,62 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         if (loading) return
         loading = true
         loadJob?.cancel()
+        moreJob?.cancel()
+        loadingMore = false
+        moreHint.visibility = View.GONE
         loadJob = scope.launch {
             try {
                 val mapped: List<MediaItem> = when (sourceMode) {
                     MODE_QUARK -> withContext(Dispatchers.IO) {
-                        val list = nav.app.tvBox.transferRecords().map { r ->
-                            MediaItem(
-                                id = r.itemId,
-                                title = r.itemTitle.ifBlank { r.savedName }.ifBlank { "未命名" },
-                                type = MediaType.TV,
-                                genres = emptyList(),
-                                year = null,
-                            )
-                        }
+                        // 只展示短剧类转存记录（PandaTV转存/短剧，兼容标题带短剧标记的旧记录），电影 / 电视剧 / 综艺不混入。
+                        val list = nav.app.tvBox.transferRecords()
+                            .filter { QuarkSaveLayout.isShortDramaTransfer(it) }
+                            .map { r ->
+                                MediaItem(
+                                    id = r.itemId,
+                                    title = r.itemTitle.ifBlank { r.savedName }.ifBlank { "未命名" },
+                                    type = MediaType.TV,
+                                    genres = listOf(QuarkSaveLayout.DIR_SHORT),
+                                    year = null,
+                                )
+                            }
                         fillPosters(list)
                     }
                     MODE_SHARE -> {
                         val keyword = searchQuery.ifBlank { WALL_KEYWORD }
-                        val hits = withContext(Dispatchers.IO) {
+                        val raw = withContext(Dispatchers.IO) {
                             runCatching { nav.app.tvBox.shareSearch.search(keyword, 1).getOrNull() }.getOrNull().orEmpty()
                         }
+                        val hits = raw.filter { QuarkSaveLayout.isShortDramaShareTitle(it.title) }
                         shareItems.clear()
                         hits.forEach { hit -> shareItems["share-tmp:${hit.id}"] = hit }
+                        sharePage = 1
+                        shareHasMore = hits.isNotEmpty()
                         fillPosters(hits.map { hit -> MediaItem(id = "share-tmp:${hit.id}", title = hit.title, type = MediaType.TV, genres = emptyList(), year = null) })
                     }
                     else -> {
                         val key = runtime.activeKey() ?: runtime.preferredKey()
                         val source = runtime.sourceFor(key)
-                        val keyword = searchQuery.ifBlank { WALL_KEYWORD }
-                        val list = if (source == null) emptyList() else withContext(Dispatchers.IO) {
-                            runCatching { source.search(keyword, 1) }.getOrNull().orEmpty()
+                        val q = searchQuery
+                        if (q.isNotEmpty()) {
+                            val list = if (source == null) emptyList() else withContext(Dispatchers.IO) {
+                                runCatching { source.search(q, 1) }.getOrNull().orEmpty()
+                            }
+                            searchPage = 1
+                            searchHasMore = list.isNotEmpty()
+                            feedCursor = ""
+                            feedHasMore = false
+                            list.map { ShortDramaRoute.toMediaItem(key, it) }
+                        } else {
+                            // 首页推荐：推荐流 + 热播榜 + 新剧 + 多个分类词聚合（原生 SDK 线路），可滚动继续加载。
+                            val page = if (source == null) ShortLineFeedPage() else withContext(Dispatchers.IO) {
+                                runCatching { source.feed("") }.getOrNull() ?: ShortLineFeedPage()
+                            }
+                            feedCursor = page.cursor
+                            feedHasMore = page.cursor.isNotEmpty()
+                            searchHasMore = false
+                            page.items.map { ShortDramaRoute.toMediaItem(key, it) }
                         }
-                        list.map { ShortDramaRoute.toMediaItem(key, it) }
                     }
                 }
                 if (destroyed) return@launch
@@ -326,6 +446,121 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         }
     }
 
+    // ------------------------------------------------------------------ 滚动加载更多
+
+    /** 滚到底 / 方向键按到底时继续加载：短剧首页走推荐流游标，搜索走下一页，公开分享线路翻页。 */
+    private fun loadMore() {
+        if (destroyed || loading || loadingMore || panel != null) return
+        when {
+            sourceMode == MODE_LINE && searchQuery.isNotEmpty() && searchHasMore -> loadMoreLineSearch()
+            sourceMode == MODE_LINE && searchQuery.isEmpty() && feedHasMore && feedCursor.isNotEmpty() -> loadMoreFeed()
+            sourceMode == MODE_SHARE && shareHasMore -> loadMoreShare()
+        }
+    }
+
+    private fun loadMoreFeed() {
+        if (loadingMore) return
+        loadingMore = true
+        showMoreHint("正在加载更多…")
+        val key = runtime.activeKey() ?: runtime.preferredKey()
+        moreJob = scope.launch {
+            var cursor = feedCursor
+            var added = 0
+            var exhausted = false
+            try {
+                val source = runtime.sourceFor(key)
+                var rounds = 0
+                while (rounds < MAX_EMPTY_BATCHES && added == 0 && cursor.isNotEmpty()) {
+                    rounds++
+                    val c = cursor
+                    val page = if (source == null) null else withContext(Dispatchers.IO) { runCatching { source.feed(c) }.getOrNull() }
+                    if (destroyed || sourceMode != MODE_LINE || searchQuery.isNotEmpty()) return@launch
+                    if (page == null) { cursor = ""; exhausted = true; break }
+                    val mapped = page.items.map { ShortDramaRoute.toMediaItem(key, it) }
+                    mapped.forEach { ShortDramaCatalog.remember(it) }
+                    added += mergeItems(mapped)
+                    cursor = page.cursor
+                    if (cursor.isEmpty()) exhausted = true
+                }
+                if (added == 0) { cursor = ""; exhausted = true }
+                feedCursor = cursor
+                feedHasMore = cursor.isNotEmpty()
+                if (added > 0) applyDisplay()
+                if (exhausted) showMoreHint("没有更多了")
+            } finally {
+                loadingMore = false
+                hideMoreHintSoon(if (exhausted) 1200L else 200L)
+            }
+        }
+    }
+
+    private fun loadMoreLineSearch() {
+        if (loadingMore) return
+        loadingMore = true
+        showMoreHint("正在加载更多…")
+        val key = runtime.activeKey() ?: runtime.preferredKey()
+        val q = searchQuery
+        val next = searchPage + 1
+        moreJob = scope.launch {
+            var added = 0
+            try {
+                val source = runtime.sourceFor(key)
+                val list = if (source == null) emptyList() else withContext(Dispatchers.IO) { runCatching { source.search(q, next) }.getOrNull().orEmpty() }
+                if (destroyed || sourceMode != MODE_LINE || searchQuery != q) return@launch
+                if (list.isEmpty()) { searchHasMore = false; return@launch }
+                searchPage = next
+                val mapped = list.map { ShortDramaRoute.toMediaItem(key, it) }
+                mapped.forEach { ShortDramaCatalog.remember(it) }
+                added = mergeItems(mapped)
+                searchHasMore = added > 0
+                if (added > 0) applyDisplay()
+            } finally {
+                loadingMore = false
+                hideMoreHintSoon(if (added == 0) 0L else 200L)
+            }
+        }
+    }
+
+    private fun loadMoreShare() {
+        if (loadingMore) return
+        loadingMore = true
+        showMoreHint("正在加载更多…")
+        val keyword = searchQuery.ifBlank { WALL_KEYWORD }
+        val next = sharePage + 1
+        moreJob = scope.launch {
+            var added = 0
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    runCatching { nav.app.tvBox.shareSearch.search(keyword, next).getOrNull() }.getOrNull().orEmpty()
+                }
+                if (destroyed || sourceMode != MODE_SHARE || searchQuery.ifBlank { WALL_KEYWORD } != keyword) return@launch
+                val hits = raw.filter { QuarkSaveLayout.isShortDramaShareTitle(it.title) && "share-tmp:${it.id}" !in shareItems }
+                if (hits.isEmpty()) { shareHasMore = false; return@launch }
+                sharePage = next
+                hits.forEach { hit -> shareItems["share-tmp:${hit.id}"] = hit }
+                val fresh = hits.map { hit -> MediaItem(id = "share-tmp:${hit.id}", title = hit.title, type = MediaType.TV, genres = emptyList(), year = null) }
+                val withPosters = fillPosters(fresh)
+                if (destroyed || sourceMode != MODE_SHARE) return@launch
+                added = mergeItems(withPosters)
+                if (added > 0) applyDisplay()
+            } finally {
+                loadingMore = false
+                hideMoreHintSoon(if (added == 0) 0L else 200L)
+            }
+        }
+    }
+
+    private fun showMoreHint(text: String) {
+        moreHint.removeCallbacks(hideHint)
+        moreHint.text = text
+        moreHint.visibility = View.VISIBLE
+    }
+
+    private fun hideMoreHintSoon(delayMs: Long) {
+        moreHint.removeCallbacks(hideHint)
+        moreHint.postDelayed(hideHint, delayMs)
+    }
+
     private fun showLoading() {
         clearOverlay()
         if (items.isEmpty()) contentBox.addView(Theme.loadingBox(ctx, "正在准备短剧线路…"), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -335,15 +570,18 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         clearOverlay()
         val msg = when {
             searchQuery.isNotEmpty() -> "没有找到「$searchQuery」相关的短剧，试试其他关键词"
-            sourceMode == MODE_QUARK -> "还没有转存的短剧：在详情页「网盘源」或搜索「网盘分享」里转存后会出现在这里"
+            categoryFilter.isNotEmpty() -> "「$categoryFilter」分类暂时没有短剧，换个分类看看"
+            sourceMode == MODE_QUARK -> "还没有转存的短剧：在「网盘公开分享」线路找到短剧转存后会出现在这里"
             sourceMode == MODE_SHARE -> "网盘分享里暂时没搜到短剧，稍后重试"
             else -> "短剧线路暂时不可用，稍后会自动重试"
         }
-        val action = if (searchQuery.isNotEmpty()) "清除搜索" else if (sourceMode == MODE_LINE) "重试" else "刷新"
+        val filtering = searchQuery.isNotEmpty() || categoryFilter.isNotEmpty()
+        val action = if (filtering) "查看全部" else if (sourceMode == MODE_LINE) "重试" else "刷新"
         contentBox.addView(
             Theme.emptyOrErrorBox(ctx, msg, action, onRetry = {
-                if (searchQuery.isNotEmpty()) {
+                if (filtering) {
                     searchQuery = ""
+                    categoryFilter = ""
                     filterMode = FilterMode.ALL
                     loadWall()
                 } else {
@@ -412,6 +650,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         fun submit() {
             searchQuery = input.text.toString().trim()
             filterMode = FilterMode.ALL
+            categoryFilter = ""
             // 提交后焦点交给结果海报墙：若还给「搜索」按钮，同一个确认键的 ACTION_UP 会把浮层重新点开。
             closeSearchOverlay(focusSearch = false)
             loadWall()
@@ -423,6 +662,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             if (hadQuery) {
                 searchQuery = ""
                 filterMode = FilterMode.ALL
+                categoryFilter = ""
             }
             closeSearchOverlay()
             if (hadQuery) loadWall()
@@ -513,8 +753,8 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private fun baseStatus(mode: Int): String = when (mode) {
         MODE_LINE -> if (runtime.activeKey() != null) "可用" else "待探测"
         MODE_QUARK -> {
-            val n = nav.app.tvBox.transferRecords().size
-            if (n == 0) "暂无转存" else "$n 条"
+            val n = nav.app.tvBox.transferRecords().count { QuarkSaveLayout.isShortDramaTransfer(it) }
+            if (n == 0) "暂无短剧" else "$n 部"
         }
         else -> "在线"
     }
@@ -543,6 +783,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             }
             sourceMode = mode
             filterMode = FilterMode.ALL
+            categoryFilter = ""
             searchQuery = ""
             closePanel()
             refreshHeader()
@@ -583,7 +824,13 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                     return@setOnClickListener
                 }
                 runtime.selectPreferred(key)
+                // 红果线路属于线上短剧源：从夸克 / 公开分享线路或别的红果线路切过来时回到线上源并清筛选。
+                sourceMode = MODE_LINE
+                filterMode = FilterMode.ALL
+                categoryFilter = ""
+                searchQuery = ""
                 closePanel()
+                refreshHeader()
                 probeAndLoad()
             }
             row.setOnLongClickListener {
@@ -726,7 +973,10 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         val hit = shareItems[itemId] ?: return
         nav.toast("正在转存「${hit.title.take(16)}」…")
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { nav.app.tvBox.transferShare(hit.id, "", hit.title) } }
+            // 短剧页「网盘公开分享」转存的分享固定落「PandaTV转存/短剧」，短剧页夸克线路才能看到。
+            val result = withContext(Dispatchers.IO) {
+                runCatching { nav.app.tvBox.transferShare(hit.id, "", hit.title, categoryOverride = QuarkSaveLayout.DIR_SHORT) }
+            }
             if (destroyed) return@launch
             val transfer = result.getOrNull()
             if (transfer == null) {
@@ -750,5 +1000,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         const val COLUMNS = 6
         const val WALL_KEYWORD = "短剧"
         const val PROBE_TTL_MS = 30 * 60_000L
+        /** 一次滚动加载里最多连取几批全重复的推荐流，避免空转。 */
+        const val MAX_EMPTY_BATCHES = 3
     }
 }

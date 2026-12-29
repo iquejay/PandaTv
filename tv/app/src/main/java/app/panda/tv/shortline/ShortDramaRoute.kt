@@ -25,7 +25,7 @@ object ShortDramaRoute {
         id = ShortLineProtocol.encodeItemId(origin, item.id),
         title = item.title,
         type = MediaType.TV,
-        genres = emptyList(),
+        genres = if (item.category.isBlank()) emptyList() else listOf(item.category),
         poster = item.cover.takeIf { it.isNotBlank() },
         year = item.year,
         episodes = item.episodes.takeIf { it > 0 },

@@ -22,6 +22,8 @@ class QuarkTransferStore(private val file: File) {
         val hitId: String? = null,
         val hitTitle: String? = null,
         val savedAt: Long = 0L,
+        /** 转存落点分类（`PandaTV转存/<分类>`），用于短剧页等按分类筛转存记录；旧记录为空串。 */
+        val category: String = "",
     )
 
     private val lock = Any()
@@ -75,6 +77,7 @@ class QuarkTransferStore(private val file: File) {
                     hitId = Json.text(row["hitId"]),
                     hitTitle = Json.text(row["hitTitle"]),
                     savedAt = (row["savedAt"] as? Number)?.toLong() ?: 0L,
+                    category = Json.text(row["category"]).orEmpty(),
                 )
             }
         }.toMap()
@@ -95,6 +98,7 @@ class QuarkTransferStore(private val file: File) {
                 "hitId" to r.hitId,
                 "hitTitle" to r.hitTitle,
                 "savedAt" to r.savedAt,
+                "category" to r.category,
             )
         }
         val bytes = Json.stringify(mapOf("version" to 1, "records" to rows)).toByteArray(Charsets.UTF_8)
