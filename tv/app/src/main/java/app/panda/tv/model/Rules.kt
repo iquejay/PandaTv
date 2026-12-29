@@ -36,6 +36,18 @@ object Rules {
         return String.format(Locale.US, "%.1f", s)
     }
 
+    /** 卡片左上角类型标签；短剧（`sl:` 或题材标为短剧的夸克转存）优先于 MediaType。 */
+    fun typeLabel(it: MediaItem): String = when {
+        it.id.startsWith("sl:") || it.genres.any { g -> g == Copy.Badge.SHORT_DRAMA } -> Copy.Badge.SHORT_DRAMA
+        else -> when (it.type) {
+            MediaType.MOVIE -> Copy.Badge.MOVIE
+            MediaType.TV -> Copy.Badge.TV
+            MediaType.VARIETY -> Copy.Badge.VARIETY
+            MediaType.ANIME -> Copy.Badge.ANIME
+            MediaType.DOC -> Copy.Badge.DOC
+        }
+    }
+
     fun statusText(it: MediaItem): String? {
         if (!it.status.isNullOrEmpty()) return it.status
         val rt = it.runtime ?: return null

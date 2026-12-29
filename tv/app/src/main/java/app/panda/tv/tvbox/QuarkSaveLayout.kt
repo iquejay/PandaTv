@@ -46,12 +46,15 @@ object QuarkSaveLayout {
     fun isShortDramaTitle(title: String?): Boolean = !title.isNullOrBlank() && SHORT_TITLE_RE.containsMatchIn(title)
 
     /**
-     * 转存记录是否短剧：转存落点分类为「短剧」，或（旧记录没有分类字段时）标题带短剧标记。
+     * 转存记录是否短剧：有分类字段时以真实落点分类为准；旧记录（无分类字段）才按标题短剧标记兜底。
      * 短剧页「我的夸克转存」只展示这里判为短剧的记录，电影 / 电视剧 / 综艺等不混入。
      */
     fun isShortDramaTransfer(record: QuarkTransferStore.Record): Boolean =
-        record.category == DIR_SHORT ||
+        if (record.category.isNotBlank()) {
+            record.category == DIR_SHORT
+        } else {
             isShortDramaTitle(record.hitTitle) || isShortDramaTitle(record.savedName) || isShortDramaTitle(record.itemTitle)
+        }
 
     fun isShortDrama(item: MediaItem): Boolean =
         isShortDramaTitle(item.title) || item.genres.any { isShortDramaTitle(it) }

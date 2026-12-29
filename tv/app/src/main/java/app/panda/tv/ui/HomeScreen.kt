@@ -688,7 +688,7 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
             val h = history[item.id]
             val sub = if (h != null) Rules.progressText(item, h) else null
             val pct = h?.let { Rules.progressPercent(it) }
-            holder.card.bind(nav.app, item, sub, pct)
+            holder.card.bind(nav.app, item, sub, pct, showTypeBadge = wide)
             holder.card.setOnClickListener {
                 if (h != null) nav.openPlayer(item.id) else nav.openDetail(item.id)
             }

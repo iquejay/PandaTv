@@ -374,7 +374,7 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
             val (item, h) = entries[position]
             val sub = h?.let { Rules.progressText(item, it) }
             val pct = h?.let { Rules.progressPercent(it) }
-            holder.card.bind(nav.app, item, sub, pct)
+            holder.card.bind(nav.app, item, sub, pct, showTypeBadge = true)
             holder.card.setOnClickListener {
                 if (h != null) nav.openPlayer(item.id) else nav.openDetail(item.id)
             }

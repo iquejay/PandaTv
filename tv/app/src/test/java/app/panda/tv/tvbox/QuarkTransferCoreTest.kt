@@ -204,8 +204,44 @@ class QuarkTransferCoreTest {
         val record = QuarkTransferStore(file).get("share:9")
         assertNotNull(record)
         assertEquals(QuarkSaveLayout.DIR_SHORT, record!!.category)
-        // 旧文件没有 category 字段 → 读为空串（由标题兜底判定）
-        assertEquals("", QuarkTransferStore.Record(itemId = "x").category)
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun explicitCategoryOverridesShortDramaKeywordInTitle() {
+        // 真实落点是电影，即使标题含「短剧」也不得混入短剧页
+        val mislabeled = QuarkTransferStore.Record(
+            itemId = "share:1",
+            itemTitle = "满江红 短剧",
+            savedName = "满江红 短剧 4K",
+            topFid = "f1",
+            category = QuarkSaveLayout.DIR_MOVIE,
+        )
+        assertFalse(QuarkSaveLayout.isShortDramaTransfer(mislabeled))
+        assertFalse(QuarkSaveLayout.isShortDramaShareTitle("满江红 (2023) 4K60帧"))
+    }
+
+    @Test
+    fun legacyTransferRecordsInferCategoryOnLoad() {
+        val dir = Files.createTempDirectory("quark-store-legacy").toFile()
+        val file = File(dir, "quark-transfers.json")
+        file.writeText(
+            """
+            {"version":1,"records":{
+              "db-1":{"itemTitle":"满江红","savedName":"沈腾2023满江红（2023）","topFid":"f1","isDir":true},
+              "share:2":{"hitTitle":"霸总的契约新娘 短剧","savedName":"霸总的契约新娘","topFid":"f2","isDir":true},
+              "db-3":{"itemTitle":"九门(2026)全30集","savedName":"九门(2026)全30集","topFid":"f3","isDir":true}
+            }}
+            """.trimIndent(),
+            Charsets.UTF_8,
+        )
+        val store = QuarkTransferStore(file)
+        assertEquals(QuarkSaveLayout.DIR_MOVIE, store.get("db-1")!!.category)
+        assertFalse(QuarkSaveLayout.isShortDramaTransfer(store.get("db-1")!!))
+        assertEquals(QuarkSaveLayout.DIR_SHORT, store.get("share:2")!!.category)
+        assertTrue(QuarkSaveLayout.isShortDramaTransfer(store.get("share:2")!!))
+        assertEquals(QuarkSaveLayout.DIR_TV, store.get("db-3")!!.category)
+        assertFalse(QuarkSaveLayout.isShortDramaTransfer(store.get("db-3")!!))
         dir.deleteRecursively()
     }
 

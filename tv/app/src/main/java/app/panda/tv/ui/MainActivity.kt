@@ -21,6 +21,7 @@ import app.panda.tv.model.TvFontSize
 import app.panda.tv.model.UserState
 import app.panda.tv.playback.WorkHints
 import app.panda.tv.shortline.ShortDramaCatalog
+import app.panda.tv.shortline.ShortDramaMoreKey
 import app.panda.tv.shortline.ShortDramaRoute
 import app.panda.tv.tvbox.LiveProgramme
 import app.panda.tv.tvbox.TvBoxRemoteEvent
@@ -197,6 +198,11 @@ class MainActivity : Activity(), Navigator {
                 }
                 key == "searchResults" -> pushScreen(SearchResultsScreen(this, this, route.getString("query") ?: break, route))
                 key == "shareResults" -> pushScreen(ShareResultsScreen(this, this, route.getString("query") ?: break, route))
+                key == "shortdramaMore" -> {
+                    val moreKey = ShortDramaMoreKey.decode(route.getString("moreKey")) ?: break
+                    pushScreen(ShortDramaMoreScreen(this, this, moreKey, route))
+                }
+                key == "shortdramaSearch" -> pushScreen(ShortDramaSearchScreen(this, this, route.getString("query").orEmpty(), route))
                 key == "myquark" -> pushScreen(MyQuarkScreen(this, this))
                 key == "settings" -> openSettings()
                 key == "about" -> openAboutDocument(AboutDocument.entries.firstOrNull { it.name == route.getString("document") } ?: break)
@@ -544,6 +550,17 @@ class MainActivity : Activity(), Navigator {
 
     override fun openShortDrama() {
         replaceRoot("shortdrama") { ShortDramaScreen(this, this) }
+    }
+
+    override fun openShortDramaMore(key: ShortDramaMoreKey) {
+        if (stack.lastOrNull() is ShortDramaMoreScreen &&
+            (stack.lastOrNull() as ShortDramaMoreScreen).moreKey.encode() == key.encode()) return
+        pushScreen(ShortDramaMoreScreen(this, this, key))
+    }
+
+    override fun openShortDramaSearch() {
+        if (stack.lastOrNull() is ShortDramaSearchScreen) return
+        pushScreen(ShortDramaSearchScreen(this, this))
     }
 
     override fun openLive() {

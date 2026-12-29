@@ -206,10 +206,15 @@ data class Settings(
     val homeDomestic: Boolean = false,
 )
 
+/** 搜索历史范围：ALL 为全站影视搜索，SHORT_DRAMA 为短剧 Tab 搜索；共用同一份持久化。 */
+enum class SearchScope { ALL, SHORT_DRAMA }
+
+data class SearchRecord(val query: String, val scope: SearchScope = SearchScope.ALL)
+
 data class UserState(
     val favorites: List<String>,
     val history: List<HistoryEntry>,
-    val searches: List<String>,
+    val searches: List<SearchRecord>,
     val settings: Settings,
 )
 
@@ -239,8 +244,8 @@ sealed class StateAction {
     data class RecordHistory(val entry: HistoryEntry) : StateAction()
     data class RemoveHistory(val id: String) : StateAction()
     object ClearHistory : StateAction()
-    data class AddSearch(val query: String) : StateAction()
-    object ClearSearches : StateAction()
+    data class AddSearch(val query: String, val scope: SearchScope = SearchScope.ALL) : StateAction()
+    data class ClearSearches(val scope: SearchScope? = null) : StateAction()
     data class UpdateSettings(
         val autoNext: Boolean? = null,
         val skipIntro: Boolean? = null,

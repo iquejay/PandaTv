@@ -3,6 +3,8 @@ package app.panda.tv
 import app.panda.tv.model.HistoryEntry
 import app.panda.tv.model.Json
 import app.panda.tv.model.Quality
+import app.panda.tv.model.SearchRecord
+import app.panda.tv.model.SearchScope
 import app.panda.tv.model.StateAction
 import app.panda.tv.model.TvFontSize
 import app.panda.tv.net.PublicNetwork
@@ -12,6 +14,9 @@ import app.panda.tv.playback.RemoteSeekTarget
 import app.panda.tv.playback.repositorySourceRules
 import app.panda.tv.playback.WarmMediaCache
 import app.panda.tv.state.UserStore
+import app.panda.tv.model.MediaItem
+import app.panda.tv.model.MediaType
+import app.panda.tv.model.Rules
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -96,7 +101,7 @@ class RuntimeCoreTest {
 
             val restored = UserStore(file).get()
             assertEquals(listOf("db-26647087"), restored.favorites)
-            assertEquals(listOf("凡人修仙传", "三体"), restored.searches)
+            assertEquals(listOf(SearchRecord("凡人修仙传"), SearchRecord("三体")), restored.searches)
             assertEquals(1, restored.history.size)
             assertEquals(3, restored.history[0].episode)
             assertEquals(Quality.Q720P, restored.settings.quality)
@@ -246,5 +251,55 @@ class RuntimeCoreTest {
             future.cancel(true)
             executor.shutdownNow()
         }
+    }
+
+    @Test
+    fun `search history scopes stay independent and legacy strings migrate to ALL`() {
+        val dir = Files.createTempDirectory("panda-tv-search-scope-").toFile()
+        try {
+            val file = File(dir, "user-state.json")
+            file.writeText(
+                """{"favorites":[],"history":[],"searches":["三体","凡人修仙传",{"query":"霸总","scope":"SHORT_DRAMA"}],"settings":{}}""",
+            )
+            val store = UserStore(file)
+            val initial = store.get().searches
+            assertEquals(listOf(SearchRecord("三体"), SearchRecord("凡人修仙传")), initial.filter { it.scope == SearchScope.ALL })
+            assertEquals(listOf(SearchRecord("霸总", SearchScope.SHORT_DRAMA)), initial.filter { it.scope == SearchScope.SHORT_DRAMA })
+
+            // 同 scope 按 (query, scope) 去重并移到队首，两个 scope 各保留 8 条互不挤占
+            store.dispatch(StateAction.AddSearch("凡人修仙传"))
+            repeat(10) { store.dispatch(StateAction.AddSearch("短剧$it", SearchScope.SHORT_DRAMA)) }
+            val after = store.get()
+            assertEquals("凡人修仙传", after.searches.first { it.scope == SearchScope.ALL }.query)
+            assertEquals(2, after.searches.count { it.scope == SearchScope.ALL })
+            assertEquals(8, after.searches.count { it.scope == SearchScope.SHORT_DRAMA })
+            assertEquals("短剧9", after.searches.first { it.scope == SearchScope.SHORT_DRAMA }.query)
+
+            // 只清短剧历史不影响影视历史，且重启后仍正确
+            store.dispatch(StateAction.ClearSearches(SearchScope.SHORT_DRAMA))
+            val restored = UserStore(file).get().searches
+            assertEquals(2, restored.size)
+            assertTrue(restored.all { it.scope == SearchScope.ALL })
+            // 设置页全清
+            store.dispatch(StateAction.ClearSearches())
+            assertTrue(UserStore(file).get().searches.isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cardTypeBadgeMapsMediaTypeAndLocalShortDrama() {
+        assertEquals("电影", Rules.typeLabel(MediaItem(id = "1292052", title = "肖申克的救赎", type = MediaType.MOVIE, genres = emptyList())))
+        assertEquals("电视剧", Rules.typeLabel(MediaItem(id = "1234", title = "漫长的季节", type = MediaType.TV, genres = emptyList())))
+        assertEquals("综艺", Rules.typeLabel(MediaItem(id = "2345", title = "奔跑吧", type = MediaType.VARIETY, genres = emptyList())))
+        assertEquals("动漫", Rules.typeLabel(MediaItem(id = "3456", title = "进击的巨人", type = MediaType.ANIME, genres = emptyList())))
+        assertEquals("纪录片", Rules.typeLabel(MediaItem(id = "4567", title = "地球脉动", type = MediaType.DOC, genres = emptyList())))
+        // 短剧条目即使底层 type 是 TV，也按短剧展示
+        assertEquals("短剧", Rules.typeLabel(MediaItem(id = "sl:demo|abc", title = "歌神降临", type = MediaType.TV, genres = emptyList())))
+        // 夸克转存目录为短剧的条目同样按短剧展示
+        assertEquals("短剧", Rules.typeLabel(MediaItem(id = "ql:abcd1234", title = "万妖图录传", type = MediaType.TV, genres = listOf("短剧"))))
+        // 夸克转存的普通剧集仍按电视剧展示
+        assertEquals("电视剧", Rules.typeLabel(MediaItem(id = "ql:abcd5678", title = "某部剧", type = MediaType.TV, genres = emptyList())))
     }
 }

@@ -5,6 +5,8 @@ import app.panda.tv.model.HistoryEntry
 import app.panda.tv.model.Json
 import app.panda.tv.model.LiveRenderMode
 import app.panda.tv.model.Quality
+import app.panda.tv.model.SearchRecord
+import app.panda.tv.model.SearchScope
 import app.panda.tv.model.Settings
 import app.panda.tv.model.StateAction
 import app.panda.tv.model.TvFontSize
@@ -80,10 +82,23 @@ class UserStore(private val file: File) {
             val favs = Json.list(root["favorites"]).mapNotNull { it as? String }.filter { VALID_ID.matches(it) }.distinct().take(10000)
             val hist = Json.list(root["history"]).mapNotNull { parseHistory(it) }
                 .sortedByDescending { it.at }.distinctBy { it.id }.take(10000)
-            val searches = Json.list(root["searches"]).filterIsInstance<String>().filter { it.length <= 200 }
-                .map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(Constants.RECENT_SEARCH_MAX)
+            val searches = Json.list(root["searches"]).mapNotNull { parseSearch(it) }
+                .distinctBy { it.scope to it.query }
+                .groupBy { it.scope }
+                .flatMap { (_, rows) -> rows.take(Constants.RECENT_SEARCH_MAX) }
             val settings = parseSettings(Json.row(root["settings"]))
             return UserState(favs, hist, searches, settings)
+    }
+
+    private fun parseSearch(raw: Any?): SearchRecord? = when (raw) {
+        is String -> raw.trim().takeIf { it.isNotEmpty() && it.length <= 200 }
+            ?.let { SearchRecord(it, SearchScope.ALL) }
+        is Map<*, *> -> {
+            val q = Json.text(raw["query"]).orEmpty().trim()
+            val scope = if (Json.text(raw["scope"]) == SearchScope.SHORT_DRAMA.name) SearchScope.SHORT_DRAMA else SearchScope.ALL
+            q.takeIf { it.isNotEmpty() && it.length <= 200 }?.let { SearchRecord(it, scope) }
+        }
+        else -> null
     }
 
     private fun saveAtomic(next: UserState, previous: UserState) {
@@ -128,9 +143,16 @@ class UserStore(private val file: File) {
                 require(action.query.length <= 200) { "INVALID_INPUT" }
                 val q = action.query.trim()
                 if (q.isEmpty()) state
-                else state.copy(searches = (listOf(q) + state.searches.filter { it != q }).take(Constants.RECENT_SEARCH_MAX))
+                else {
+                    val rec = SearchRecord(q, action.scope)
+                    val sameScope = (listOf(rec) + state.searches.filter { it.scope == action.scope && it.query != q })
+                        .take(Constants.RECENT_SEARCH_MAX)
+                    state.copy(searches = state.searches.filter { it.scope != action.scope } + sameScope)
+                }
             }
-            StateAction.ClearSearches -> state.copy(searches = emptyList())
+            is StateAction.ClearSearches -> state.copy(
+                searches = if (action.scope == null) emptyList() else state.searches.filter { it.scope != action.scope },
+            )
             is StateAction.UpdateSettings -> {
                 val cur = state.settings
                 val speed = action.speed?.also { require(it in Constants.SPEEDS) { "INVALID_INPUT" } } ?: cur.speed
@@ -206,7 +228,7 @@ class UserStore(private val file: File) {
                         "at" to it.at,
                     ).apply { if (it.episodeKey != null) put("episodeKey", it.episodeKey) }
                 },
-                "searches" to state.searches,
+                "searches" to state.searches.map { linkedMapOf("query" to it.query, "scope" to it.scope.name) },
                 "settings" to linkedMapOf(
                     "autoNext" to state.settings.autoNext,
                     "skipIntro" to state.settings.skipIntro,

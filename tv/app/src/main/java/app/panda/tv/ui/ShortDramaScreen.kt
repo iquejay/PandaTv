@@ -2,14 +2,10 @@ package app.panda.tv.ui
 
 import android.content.Context
 import android.graphics.Color
-import android.text.InputFilter
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -21,6 +17,7 @@ import app.panda.tv.tvbox.MediaHit
 import app.panda.tv.tvbox.QrCodeRenderer
 import app.panda.tv.tvbox.QuarkSaveLayout
 import app.panda.tv.shortline.ShortDramaCatalog
+import app.panda.tv.shortline.ShortDramaMoreKey
 import app.panda.tv.shortline.ShortDramaRoute
 import app.panda.tv.shortline.ShortLineCategories
 import app.panda.tv.shortline.ShortLineFeedPage
@@ -84,19 +81,35 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             onManualScroll = ::onGridScroll,
         ) { lineBtn }
     }
+    private val homeRows = ShortDramaHomeRows(ctx, nav, scope, onOpenSearch = { nav.openShortDramaSearch() }, onOpenPanel = { openPanel() })
 
     private val items = ArrayList<MediaItem>()
     private val sourceItems = ArrayList<MediaItem>()
     private val adapter = GridAdapter()
-    private val lineBtn = Theme.pillButton(ctx, "线路 ›", padH = 14, padV = 7, sp = 13.5f).apply {
+    private val lineBtn = Theme.pillButton(ctx, "线路", padH = 14, padV = 7, sp = 13.5f).apply {
         setOnClickListener { openPanel() }
     }
-    private val searchBtn = Theme.pillButton(ctx, "搜索 ›", padH = 14, padV = 7, sp = 13.5f).apply {
-        setOnClickListener { openSearchOverlay() }
+    private val searchBtn = Theme.pillButton(ctx, "搜索", padH = 14, padV = 7, sp = 13.5f).apply {
+        setOnClickListener { nav.openShortDramaSearch() }
     }
-    private val redChip = Theme.pillButton(ctx, "红果", padH = 14, padV = 7, sp = 13.5f, primary = true).apply {
-        isFocusable = false
-        isFocusableInTouchMode = false
+    private val allChip = Theme.pillButton(ctx, "全部", padH = 14, padV = 7, sp = 13.5f, quiet = true).apply {
+        setOnClickListener {
+            filterMode = FilterMode.ALL
+            categoryFilter = ""
+            if (sourceMode == MODE_LINE) {
+                homeRows.focusFirst()
+            } else {
+                applyDisplay()
+                refreshHeader()
+                requestFocus()
+            }
+        }
+    }
+    private val moreTypesBtn = Theme.pillButton(ctx, "更多", padH = 14, padV = 7, sp = 13.5f, quiet = true).apply {
+        setOnClickListener {
+            // 「更多类型」直接滚到首页首个扩展题材行（战神），避免顶部 chip 行溢出屏幕。
+            homeRows.focusBlock("cat:" + ShortLineCategories.EXTRA.first())
+        }
     }
     private val filterChips = LinkedHashMap<FilterMode, LinearLayout>()
     private val categoryChips = LinkedHashMap<String, LinearLayout>()
@@ -115,7 +128,6 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private var probedAt = 0L
     private var destroyed = false
     private var panel: View? = null
-    private var searchOverlay: View? = null
     private val panelStatus = LinkedHashMap<ShortLineKey, TextView>()
     private var sourceMode = MODE_LINE
     private var filterMode = FilterMode.ALL
@@ -134,6 +146,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     override val view: View get() = root
 
     init {
+        barRow.addView(allChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         for (mode in FilterMode.entries) {
             val chip = Theme.pillButton(ctx, mode.label, padH = 14, padV = 7, sp = 13.5f, quiet = true).apply {
                 setOnClickListener {
@@ -149,20 +162,17 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 if (filterChips.size > 1) leftMargin = Theme.dp(ctx, 8)
             })
         }
-        // 短剧分类 chip：红果首页按多分类聚合推荐，选中某分类只看该分类。
-        for (kw in ShortLineCategories.KEYWORDS) {
+        // 首屏类型 chip 用 KEYWORDS，其余 EXTRA 由「更多」展开；点任意题材进入同一二级平铺页。
+        for (kw in ShortLineCategories.KEYWORDS + ShortLineCategories.EXTRA) {
             val chip = Theme.pillButton(ctx, kw, padH = 14, padV = 7, sp = 13.5f, quiet = true).apply {
-                setOnClickListener {
-                    selectCategory(kw)
-                    requestFocus()
-                }
+                setOnClickListener { nav.openShortDramaMore(ShortDramaMoreKey.CATEGORY(kw)) }
             }
             categoryChips[kw] = chip
             barRow.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 leftMargin = Theme.dp(ctx, 8)
             })
         }
-        barRow.addView(redChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        barRow.addView(moreTypesBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             leftMargin = Theme.dp(ctx, 8)
         })
         barRow.addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
@@ -173,6 +183,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         headerWrap.addView(barRow)
         grid.adapter = adapter
         contentBox.addView(grid, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        contentBox.addView(homeRows.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         page.addView(headerWrap)
         page.addView(contentBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(page, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -191,6 +202,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
     override fun onShown() {
         refreshHeader()
+        homeRows.onShown()
         val now = System.currentTimeMillis()
         if (probedAt == 0L || now - probedAt > PROBE_TTL_MS || runtime.activeKey() == null) probeAndLoad() else loadWall()
     }
@@ -201,6 +213,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         loading = false
         loadingMore = false
         moreHint.visibility = View.GONE
+        homeRows.onHidden()
     }
 
     override fun onDestroy() {
@@ -208,16 +221,13 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         loadJob?.cancel()
         moreJob?.cancel()
         probeJob?.cancel()
+        homeRows.destroy()
         scope.cancel()
     }
 
     override fun onBackPressed(): Boolean {
         if (qrOverlay != null) {
             closeQr()
-            return true
-        }
-        if (searchOverlay != null) {
-            closeSearchOverlay()
             return true
         }
         if (panel != null) {
@@ -240,8 +250,15 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
 
     private fun refreshHeader() {
-        // 筛选行只在当前线路数据源内过滤；「已转存」仅「我的夸克转存」显示，分类 chip 仅线上短剧源显示。
-        redChip.visibility = if (sourceMode == MODE_LINE && runtime.activeKey() != null) View.VISIBLE else View.GONE
+        // 线上短剧源为分块横滑：顶部只留类型 chip 与「搜索 / 线路」；其余线路沿用筛选行 + 6 列网格。
+        val blockMode = sourceMode == MODE_LINE
+        grid.visibility = if (blockMode) View.GONE else View.VISIBLE
+        homeRows.view.visibility = if (blockMode) View.VISIBLE else View.GONE
+        allChip.visibility = if (blockMode) View.VISIBLE else View.GONE
+        styleChip(allChip, active = blockMode)
+        moreTypesBtn.visibility = if (blockMode) View.VISIBLE else View.GONE
+        (searchBtn.getChildAt(0) as? TextView)?.text = "搜索"
+        if (!blockMode) categoryFilter = ""
         val visible = filterChips.filter { (mode, _) ->
             when (mode) {
                 FilterMode.SAVED -> sourceMode == MODE_QUARK
@@ -250,15 +267,14 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             }
         }
         if (filterMode !in visible) filterMode = FilterMode.ALL
-        if (sourceMode != MODE_LINE) categoryFilter = ""
-        (searchBtn.getChildAt(0) as? TextView)?.text = if (searchQuery.isEmpty()) "搜索 ›" else "搜索「${searchQuery.take(6)}」×"
         for ((mode, chip) in filterChips) {
-            chip.visibility = if (mode in visible) View.VISIBLE else View.GONE
-            styleChip(chip, active = filterMode == mode && categoryFilter.isEmpty())
+            chip.visibility = if (!blockMode && mode in visible) View.VISIBLE else View.GONE
+            styleChip(chip, active = !blockMode && filterMode == mode && categoryFilter.isEmpty())
         }
+        val extraSet = ShortLineCategories.EXTRA.toHashSet()
         for ((kw, chip) in categoryChips) {
-            chip.visibility = if (sourceMode == MODE_LINE) View.VISIBLE else View.GONE
-            styleChip(chip, active = categoryFilter == kw)
+            chip.visibility = if (blockMode && kw !in extraSet) View.VISIBLE else View.GONE
+            styleChip(chip, active = !blockMode && categoryFilter == kw)
         }
     }
 
@@ -366,17 +382,29 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             probedAt = System.currentTimeMillis()
             refreshPanelStatus()
             refreshHeader()
-            loadWall()
+            loadWall(forceBlocks = true)
         }
     }
 
-    private fun loadWall() {
+    private fun loadWall(forceBlocks: Boolean = false) {
         if (loading) return
-        loading = true
         loadJob?.cancel()
         moreJob?.cancel()
         loadingMore = false
         moreHint.visibility = View.GONE
+        if (sourceMode == MODE_LINE) {
+            loading = false
+            homeRows.onShown()
+            // 从二级页返回时沿用已加载分块并补齐未完成通道，再把焦点交回原来那一行；首次 / 重试 / 重新探测才整体重拉。
+            if (forceBlocks || homeRows.needsReload()) {
+                homeRows.load()
+            } else {
+                homeRows.ensurePending()
+                homeRows.restoreAfterReturn()
+            }
+            return
+        }
+        loading = true
         loadJob = scope.launch {
             try {
                 val mapped: List<MediaItem> = when (sourceMode) {
@@ -563,6 +591,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
     private fun showLoading() {
         clearOverlay()
+        if (sourceMode == MODE_LINE) return
         if (items.isEmpty()) contentBox.addView(Theme.loadingBox(ctx, "正在准备短剧线路…"), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
@@ -586,7 +615,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                     loadWall()
                 } else {
                     if (sourceMode == MODE_LINE) probedAt = 0L
-                    loadWall()
+                    loadWall(forceBlocks = true)
                 }
             }),
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
@@ -597,98 +626,8 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         var i = 0
         while (i < contentBox.childCount) {
             val child = contentBox.getChildAt(i)
-            if (child !== grid) contentBox.removeViewAt(i) else i++
+            if (child !== grid && child !== homeRows.view) contentBox.removeViewAt(i) else i++
         }
-    }
-
-    // ------------------------------------------------------------------ 短剧页内搜索
-
-    private fun openSearchOverlay() {
-        if (searchOverlay != null || destroyed) return
-        val overlay = FrameLayout(ctx).apply {
-            setBackgroundColor(Theme.SCRIM)
-            isClickable = true
-        }
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            background = Theme.box(Theme.INK_900, Theme.LINE_2, radiusDp = 18, ctx = ctx)
-            setPadding(Theme.dp(ctx, 24), Theme.dp(ctx, 20), Theme.dp(ctx, 24), Theme.dp(ctx, 18))
-        }
-        card.addView(Theme.label(ctx, "搜索短剧", sp = 18f, color = Theme.PAPER_100, bold = true).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = Theme.dp(ctx, 12)
-            }
-        })
-        val input = EditText(ctx).apply {
-            hint = "输入剧名关键词，确认键搜索"
-            setHintTextColor(Theme.PAPER_52)
-            setTextColor(Theme.PAPER_100)
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 16f))
-            isSingleLine = true
-            filters = arrayOf(InputFilter.LengthFilter(50))
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
-            setText(searchQuery)
-            setSelection(searchQuery.length)
-            setPadding(Theme.dp(ctx, 16), Theme.dp(ctx, 10), Theme.dp(ctx, 16), Theme.dp(ctx, 10))
-            background = Theme.focusBox(ctx, Theme.INK_850, Theme.INK_850, Theme.LINE_2, radiusDp = 10)
-        }
-        card.addView(input, LinearLayout.LayoutParams(Theme.dp(ctx, 560), ViewGroup.LayoutParams.WRAP_CONTENT))
-        val actions = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            setPadding(0, Theme.dp(ctx, 14), 0, 0)
-        }
-        val submit = Theme.pillButton(ctx, "搜索", primary = true, padH = 18, padV = 7)
-        val clear = Theme.pillButton(ctx, if (searchQuery.isEmpty()) "取消" else "清除搜索", padH = 16, padV = 7, quiet = true)
-        actions.addView(clear, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = Theme.dp(ctx, 10) })
-        actions.addView(submit)
-        card.addView(actions)
-        overlay.addView(card, FrameLayout.LayoutParams(Theme.dp(ctx, 660), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        root.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        searchOverlay = overlay
-
-        fun submit() {
-            searchQuery = input.text.toString().trim()
-            filterMode = FilterMode.ALL
-            categoryFilter = ""
-            // 提交后焦点交给结果海报墙：若还给「搜索」按钮，同一个确认键的 ACTION_UP 会把浮层重新点开。
-            closeSearchOverlay(focusSearch = false)
-            loadWall()
-            grid.post { if (!destroyed && searchOverlay == null && grid.isAttachedToWindow) grid.requestFocus() }
-        }
-        submit.setOnClickListener { submit() }
-        clear.setOnClickListener {
-            val hadQuery = searchQuery.isNotEmpty()
-            if (hadQuery) {
-                searchQuery = ""
-                filterMode = FilterMode.ALL
-                categoryFilter = ""
-            }
-            closeSearchOverlay()
-            if (hadQuery) loadWall()
-        }
-        input.setOnEditorActionListener { _, action, _ ->
-            if (action == EditorInfo.IME_ACTION_SEARCH || action == EditorInfo.IME_ACTION_DONE) {
-                submit()
-                true
-            } else false
-        }
-        input.setOnKeyListener { _, code, event ->
-            if (event.action == KeyEvent.ACTION_DOWN && (code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_DPAD_CENTER)) {
-                submit()
-                true
-            } else false
-        }
-        input.post { if (searchOverlay === overlay) input.requestFocus() }
-    }
-
-    private fun closeSearchOverlay(focusSearch: Boolean = true) {
-        val overlay = searchOverlay ?: return
-        searchOverlay = null
-        val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.hideSoftInputFromWindow(overlay.windowToken, 0)
-        root.removeView(overlay)
-        if (focusSearch) searchBtn.requestFocus()
     }
 
     // ------------------------------------------------------------------ 线路面板（S15）
@@ -971,11 +910,15 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     /** 网盘公开分享：确认键转存该分享并直接进统一播放链路。 */
     private fun playShare(itemId: String) {
         val hit = shareItems[itemId] ?: return
+        if (!QuarkSaveLayout.isShortDramaShareTitle(hit.title)) {
+            nav.toast("仅支持转存短剧分享")
+            return
+        }
         nav.toast("正在转存「${hit.title.take(16)}」…")
         scope.launch {
-            // 短剧页「网盘公开分享」转存的分享固定落「PandaTV转存/短剧」，短剧页夸克线路才能看到。
+            // 分类按真实标题判定，不硬编码短剧目录，避免搜索「短剧」命中的电影 / 综艺混入。
             val result = withContext(Dispatchers.IO) {
-                runCatching { nav.app.tvBox.transferShare(hit.id, "", hit.title, categoryOverride = QuarkSaveLayout.DIR_SHORT) }
+                runCatching { nav.app.tvBox.transferShare(hit.id, "", hit.title) }
             }
             if (destroyed) return@launch
             val transfer = result.getOrNull()

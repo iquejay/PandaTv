@@ -19,6 +19,7 @@ import android.widget.LinearLayout.LayoutParams
 import app.panda.tv.data.TitleSearchIndex
 import app.panda.tv.model.Copy
 import app.panda.tv.model.MediaType
+import app.panda.tv.model.SearchScope
 import app.panda.tv.model.StateAction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -111,7 +112,7 @@ class SearchScreen(ctx: Context, nav: Navigator, initialQuery: String = "") : Sc
 
     override fun onShown() {
         if (query.isEmpty()) {
-            if (displayedSearches != nav.app.userStore.get().searches) {
+            if (displayedSearches != recentSearches()) {
                 val key = saveFocusKey()
                 showDiscovery()
                 if (key != null) words.findViewWithTag<View>(key)?.let { rememberControlFocus(it) }
@@ -416,15 +417,18 @@ class SearchScreen(ctx: Context, nav: Navigator, initialQuery: String = "") : Sc
         restoreRouteFocus()
     }
 
+    private fun recentSearches(): List<String> =
+        nav.app.userStore.get().searches.filter { it.scope == SearchScope.ALL }.map { it.query }
+
     private fun showDiscovery() {
         clearWords()
-        val recent = nav.app.userStore.get().searches
+        val recent = recentSearches()
         displayedSearches = recent
         if (recent.isNotEmpty()) {
             val clear = Theme.pillButton(ctx, Copy.Action.CLEAR, icon = TvIcon.TRASH, padH = 10, padV = 5, sp = 13f, quiet = true).apply {
                 setOnClickListener {
                     nav.confirm(Copy.SettingsCopy.CLEAR_SEARCHES_TITLE, Copy.Action.CLEAR, destructive = true) {
-                        nav.saveUser(StateAction.ClearSearches) {
+                        nav.saveUser(StateAction.ClearSearches(SearchScope.ALL)) {
                             if (!destroyed && query.isEmpty()) {
                                 focusPad()
                                 showDiscovery()

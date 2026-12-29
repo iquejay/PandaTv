@@ -17,6 +17,15 @@ object Copy {
         const val VERSION = "版本 {v}"
     }
 
+    object Badge {
+        const val SHORT_DRAMA = "短剧"
+        const val MOVIE = "电影"
+        const val TV = "电视剧"
+        const val VARIETY = "综艺"
+        const val ANIME = "动漫"
+        const val DOC = "纪录片"
+    }
+
     object Nav {
         const val HOME = "首页"
         const val CHANNELS = "频道"

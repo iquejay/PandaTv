@@ -177,7 +177,7 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         })
         col.addView(rowShell(Copy.SettingsCopy.CLEAR_SEARCHES, trailing = Theme.label(ctx, Copy.Action.CLEAR, sp = 14f, color = Theme.CINNABAR_400, bold = true), danger = true) {
             nav.confirm(Copy.SettingsCopy.CLEAR_SEARCHES_TITLE, Copy.Action.CLEAR, destructive = true) {
-                nav.saveUser(StateAction.ClearSearches) { nav.toast(Copy.Toast.CLEARED) }
+                nav.saveUser(StateAction.ClearSearches()) { nav.toast(Copy.Toast.CLEARED) }
             }
         })
 

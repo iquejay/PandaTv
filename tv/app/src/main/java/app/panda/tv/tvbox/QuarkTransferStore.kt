@@ -77,7 +77,13 @@ class QuarkTransferStore(private val file: File) {
                     hitId = Json.text(row["hitId"]),
                     hitTitle = Json.text(row["hitTitle"]),
                     savedAt = (row["savedAt"] as? Number)?.toLong() ?: 0L,
-                    category = Json.text(row["category"]).orEmpty(),
+                    category = Json.text(row["category"]).orEmpty().ifBlank {
+                        // 旧记录无分类字段时按标题惰性重判，避免迁移文件；不请求网络。
+                        listOf(Json.text(row["hitTitle"]), Json.text(row["savedName"]), Json.text(row["itemTitle"]))
+                            .firstOrNull { !it.isNullOrBlank() }
+                            ?.let { QuarkSaveLayout.categoryForTitle(it) }
+                            .orEmpty()
+                    },
                 )
             }
         }.toMap()

@@ -95,6 +95,25 @@ class ShortLineLocalSdk(
 
     // ------------------------------------------------------------ 首页推荐流（推荐 + 热播榜 + 新剧 + 多分类关键词）
 
+    /** 分块首页 / 二级页独立取数：热播榜 `shortRank(content="all", board=null)`。 */
+    suspend fun rankPage(cursor: String = ""): ShortLineFeedPage = channelPage(CH_RANK, "all", cursor)
+
+    /** 最新上线 `newReleases(date=null)`。 */
+    suspend fun newReleasesPage(cursor: String = ""): ShortLineFeedPage = channelPage(CH_NEW, "", cursor)
+
+    /** 猜你想看 `discover(channel=null)`。 */
+    suspend fun discoverPage(cursor: String = ""): ShortLineFeedPage = channelPage(CH_DISCOVER, "", cursor)
+
+    /** 分类 / 关键词搜索 `search(keyword, SearchOptions(cursor))`。 */
+    suspend fun keywordPage(keyword: String, cursor: String = ""): ShortLineFeedPage = channelPage(CH_KEYWORD, keyword, cursor)
+
+    private suspend fun channelPage(type: String, param: String, cursor: String): ShortLineFeedPage {
+        val (items, next) = withContext(Dispatchers.IO) {
+            runCatching { feedChannel(FeedChannel(type, param, cursor)) }.getOrDefault(emptyList<ShortLineItem>() to "")
+        }
+        return ShortLineFeedPage(items = items, cursor = next)
+    }
+
     private data class FeedChannel(val type: String, val param: String, val cursor: String)
 
     /**

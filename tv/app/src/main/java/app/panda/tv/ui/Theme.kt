@@ -7,10 +7,13 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
+import android.os.Build
 import android.os.SystemClock
 import android.text.TextUtils
 import android.util.TypedValue
@@ -874,7 +877,13 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 10), Theme.dp(ctx, 10), Theme.dp(ctx, 10))
     }
     private val image = FixedSizeImageView(ctx)
+    /** 横版卡片遇到只有竖版海报的条目（短剧 / 夸克转存）时，垫在后方的模糊放大底图。 */
+    private val posterBack = FixedSizeImageView(ctx)
+    private val posterScrim = View(ctx)
+    private var portraitFit = false
+    private val posterFitW: Int = (imgHeight * 2 / 3).coerceAtLeast(1)
     private val scoreBadge = TextView(ctx)
+    private val typeBadge = TextView(ctx)
     private val statusBadge = TextView(ctx)
     private val progressBox = FrameLayout(ctx)
     private val progressFill = View(ctx)
@@ -902,6 +911,21 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
             clipToOutline = true
         }
         imageContainer.addView(fallbackTv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        posterBack.apply {
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = View.GONE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setRenderEffect(RenderEffect.createBlurEffect(26f, 26f, Shader.TileMode.CLAMP))
+            }
+        }
+        imageContainer.addView(posterBack)
+        posterScrim.apply {
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setBackgroundColor(0xB00E0D0B.toInt())
+            visibility = View.GONE
+        }
+        imageContainer.addView(posterScrim)
         image.apply {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -920,6 +944,21 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
             }
         }
         imageContainer.addView(scoreBadge)
+
+        typeBadge.apply {
+            Theme.applyTypeface(this)
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 10.5f))
+            setTextColor(Theme.PAPER_70)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 2), Theme.dp(ctx, 6), Theme.dp(ctx, 2))
+            background = Theme.box(0xCC0E0D0B.toInt(), 0, radiusDp = 5, ctx = ctx)
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
+                setMargins(Theme.dp(ctx, 7), Theme.dp(ctx, 7), 0, 0)
+            }
+            visibility = View.GONE
+        }
+        imageContainer.addView(typeBadge)
 
         statusBadge.apply {
             Theme.applyTypeface(this)
@@ -986,12 +1025,26 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         progressPct: Int? = null,
         statusOverride: String? = null,
         allowExternalImage: Boolean = false,
+        showTypeBadge: Boolean = false,
     ) {
         tag = item.id
         boundApp = app
-        boundAllowExternal = allowExternalImage
-        boundImageUrl = if (wide) Rules.wideImage(item) else item.poster ?: item.backdrop
-        alternateImageUrl = (if (wide) item.poster else item.backdrop)?.takeIf { it != boundImageUrl }
+        // 短剧 / 夸克本地条目的封面来自外部签名图床，统一显式放行；
+        // 播放历史、首页「继续观看」与短剧各页面共用同一张卡片，无需逐处传参。
+        boundAllowExternal = allowExternalImage || item.id.startsWith("sl:") || item.id.startsWith("ql:")
+        // 只有竖版海报、没有横版剧照的条目（短剧 / 夸克转存）在横版卡里改为居中完整展示 2:3 海报，
+        // 后面垫一张模糊放大的同图，避免 16:9 居中裁剪切掉人物头部。
+        val fit = wide && item.backdrop.isNullOrBlank() && !item.poster.isNullOrBlank()
+        if (fit != portraitFit) {
+            portraitFit = fit
+            applyImageFrame()
+        }
+        boundImageUrl = when {
+            portraitFit -> item.poster
+            wide -> Rules.wideImage(item)
+            else -> item.poster ?: item.backdrop
+        }
+        alternateImageUrl = if (portraitFit) null else (if (wide) item.poster else item.backdrop)?.takeIf { it != boundImageUrl }
         if (fallbackTv.text.toString() != item.title) fallbackTv.text = item.title
         loadArt()
 
@@ -1001,6 +1054,14 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
             if (scoreBadge.visibility != View.VISIBLE) scoreBadge.visibility = View.VISIBLE
         } else if (scoreBadge.visibility != View.INVISIBLE) {
             scoreBadge.visibility = View.INVISIBLE
+        }
+
+        if (showTypeBadge) {
+            val label = Rules.typeLabel(item)
+            if (typeBadge.text.toString() != label) typeBadge.text = label
+            if (typeBadge.visibility != View.VISIBLE) typeBadge.visibility = View.VISIBLE
+        } else if (typeBadge.visibility != View.GONE) {
+            typeBadge.visibility = View.GONE
         }
 
         val status = statusOverride ?: if (progressPct == null) Rules.statusText(item) else null
@@ -1037,10 +1098,31 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         }
     }
 
+    private fun applyImageFrame() {
+        if (portraitFit) {
+            image.layoutParams = FrameLayout.LayoutParams(posterFitW, imgHeight, Gravity.CENTER)
+            image.background = Theme.box(Theme.INK_850, 0, radiusDp = 6, ctx = context)
+            image.clipToOutline = true
+            posterBack.visibility = View.VISIBLE
+            posterScrim.visibility = View.VISIBLE
+        } else {
+            image.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            image.background = null
+            image.clipToOutline = false
+            posterBack.visibility = View.GONE
+            posterScrim.visibility = View.GONE
+            boundApp?.images?.cancelPending(posterBack)
+            posterBack.setImageDrawable(null)
+        }
+    }
+
     private fun loadArt() {
         val loader = boundApp?.images ?: return
         fallbackTv.visibility = View.VISIBLE
-        loader.load(image, boundImageUrl, imgWidth, imgHeight, onResult = { ok ->
+        if (portraitFit) {
+            loader.load(posterBack, boundImageUrl, imgWidth, imgHeight, allowExternal = boundAllowExternal)
+        }
+        loader.load(image, boundImageUrl, if (portraitFit) posterFitW else imgWidth, imgHeight, onResult = { ok ->
             if (ok) fallbackTv.visibility = View.INVISIBLE
             else if (alternateImageUrl != null) {
                 boundImageUrl = alternateImageUrl
@@ -1057,6 +1139,7 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
 
     override fun onDetachedFromWindow() {
         boundApp?.images?.cancelPending(image)
+        boundApp?.images?.cancelPending(posterBack)
         super.onDetachedFromWindow()
     }
 }

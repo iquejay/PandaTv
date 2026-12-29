@@ -12,6 +12,7 @@ import app.panda.tv.model.MediaType
 import app.panda.tv.model.StateAction
 import app.panda.tv.model.TvFontSize
 import app.panda.tv.model.UserState
+import app.panda.tv.shortline.ShortDramaMoreKey
 import app.panda.tv.tvbox.LiveProgramme
 
 interface Navigator {
@@ -32,6 +33,8 @@ interface Navigator {
     fun openPlayer(id: String, episode: Int? = null, episodeKey: String? = null)
     fun openLive()
     fun openShortDrama()
+    fun openShortDramaMore(key: ShortDramaMoreKey)
+    fun openShortDramaSearch()
     fun openLivePlayer(channelId: String? = null, replay: LiveProgramme? = null)
     fun back()
     fun toast(text: String)
