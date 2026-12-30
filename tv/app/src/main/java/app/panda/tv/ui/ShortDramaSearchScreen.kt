@@ -21,6 +21,7 @@ import app.panda.tv.model.StateAction
 import app.panda.tv.shortline.ShortDramaBlock
 import app.panda.tv.shortline.ShortDramaBlockLoader
 import app.panda.tv.shortline.ShortDramaCatalog
+import app.panda.tv.shortline.ShortDramaArtwork
 import app.panda.tv.shortline.ShortDramaMoreKey
 import app.panda.tv.shortline.ShortLineCategories
 import app.panda.tv.shortline.ShortLineRuntime
@@ -476,7 +477,21 @@ class ShortDramaSearchScreen(
             if (destroyed || query != q) return@launch
             loading = false
             refreshShown()
+            // 转存 / 公开分享条目只有标题，先出结果，再后台按剧名补海报，避免搜索等待。
+            enrichLocalPosters(q)
         }
+    }
+
+    private suspend fun enrichLocalPosters(q: String) {
+        val local = quarkItems + shareItems
+        if (local.isEmpty()) return
+        val filled = ShortDramaArtwork.fill(nav.app, runtime, local)
+        if (destroyed || query != q) return
+        val byId = filled.associateBy { it.id }
+        var changed = false
+        quarkItems.replaceAll { old -> byId[old.id]?.also { if (it.poster != old.poster) changed = true } ?: old }
+        shareItems.replaceAll { old -> byId[old.id]?.also { if (it.poster != old.poster) changed = true } ?: old }
+        if (changed) adapter.notifyDataSetChanged()
     }
 
     private fun loadMore() {
@@ -516,7 +531,10 @@ class ShortDramaSearchScreen(
                     }
                     else -> false
                 }
-                if (!destroyed && query == q && added) refreshShown()
+                if (!destroyed && query == q && added) {
+                    refreshShown()
+                    enrichLocalPosters(q)
+                }
             } finally {
                 loadingMore = false
             }
@@ -586,6 +604,7 @@ class ShortDramaSearchScreen(
                 item,
                 subtitleOverride = sub,
                 statusOverride = if (fromQuark) "已转存" else null,
+                allowExternalImage = fromQuark || fromShare,
             )
             val click = View.OnClickListener {
                 if (fromShare) playShare(item.id) else nav.openPlayer(item.id)

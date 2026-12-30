@@ -11,6 +11,7 @@ import androidx.recyclerview.widget.RecyclerView
 import app.panda.tv.model.HistoryEntry
 import app.panda.tv.model.MediaItem
 import app.panda.tv.model.Rules
+import app.panda.tv.shortline.ShortDramaArtwork
 import app.panda.tv.shortline.ShortDramaBlock
 import app.panda.tv.shortline.ShortDramaBlockLoader
 import app.panda.tv.shortline.ShortDramaCatalog
@@ -204,6 +205,23 @@ class ShortDramaHomeRows(
         if (cont.isNotEmpty()) blocks.add(0, ShortDramaBlock.continueRow(cont))
         if (quark.isNotEmpty()) blocks.add(ShortDramaBlock.quarkRow(quark))
         submit(blocks.toList())
+        enrichQuarkPosters(quark)
+    }
+
+    /** 转存行只有标题，后台按剧名补海报后局部刷新该行，不阻塞其他分块。 */
+    private fun enrichQuarkPosters(base: List<MediaItem>) {
+        if (base.isEmpty() || base.all { !it.poster.isNullOrBlank() }) return
+        scope.launch {
+            val filled = ShortDramaArtwork.fill(nav.app, runtime, base)
+            if (destroyed) return@launch
+            val idx = blocks.indexOfFirst { it.key == "myquark" }
+            if (idx < 0) return@launch
+            val byId = filled.associateBy { it.id }
+            val updated = blocks[idx].copy(items = blocks[idx].items.map { byId[it.id] ?: it })
+            if (updated == blocks[idx]) return@launch
+            blocks[idx] = updated
+            submit(blocks.toList())
+        }
     }
 
     private suspend fun fetchBlock(key: ShortDramaMoreKey) {
@@ -483,8 +501,14 @@ class ShortDramaHomeRows(
                     isQuark -> "已转存"
                     else -> null
                 }
-                // 外部封面由 MediaCardView 按本地条目 id（sl: / ql:）统一放行，这里不再单独传参。
-                holder.card.bind(nav.app, item, subtitleOverride = sub, progressPct = pct, statusOverride = badge)
+                holder.card.bind(
+                    nav.app,
+                    item,
+                    subtitleOverride = sub,
+                    progressPct = pct,
+                    statusOverride = badge,
+                    allowExternalImage = isQuark,
+                )
                 val play = View.OnClickListener { nav.openPlayer(item.id) }
                 holder.card.setOnClickListener(play)
                 holder.card.setOnLongClickListener { play.onClick(it); true }

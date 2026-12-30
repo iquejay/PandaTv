@@ -40,6 +40,7 @@ import app.panda.tv.R
 import app.panda.tv.model.Copy
 import app.panda.tv.model.MediaItem
 import app.panda.tv.model.Rules
+import app.panda.tv.shortline.ShortDramaArtwork
 import kotlin.math.roundToInt
 
 object Theme {
@@ -871,10 +872,34 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
     private val imgWidth = if (wide) m.wideImgW else m.posterImgW
     private val imgHeight = if (wide) m.wideImgH else m.posterImgH
     private val imageContainer = FrameLayout(ctx)
-    private val fallbackTv = Theme.label(ctx, sp = 12.5f, color = Theme.PAPER_52, maxLines = 2).apply {
-        gravity = Gravity.CENTER
+    /** 无真实海报时的文字封面：渐变底 + 柔光 + 细描边 + 剧名排版。 */
+    private val placeholder = FrameLayout(ctx).apply {
         visibility = View.INVISIBLE
-        setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 10), Theme.dp(ctx, 10), Theme.dp(ctx, 10))
+        clipToOutline = true
+    }
+    private val placeholderGlow = View(ctx).apply {
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(0x1C79D4A1.toInt())
+        }
+    }
+    private val placeholderBody = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 12), Theme.dp(ctx, 12), Theme.dp(ctx, 12))
+    }
+    private val placeholderKicker = Theme.label(ctx, "PANDA · 短剧", sp = 10f, color = 0x99EFEAE2.toInt()).apply {
+        gravity = Gravity.CENTER
+    }
+    private val placeholderTitle = Theme.label(ctx, sp = 17f, color = Theme.PAPER_50, bold = true, maxLines = 3).apply {
+        gravity = Gravity.CENTER
+        setLineSpacing(Theme.dp(ctx, 4).toFloat(), 1f)
+    }
+    private val placeholderRule = View(ctx).apply {
+        background = Theme.box(Theme.BAMBOO_400, 0, radiusDp = 99, ctx = ctx)
+    }
+    private val placeholderFoot = Theme.label(ctx, "夸克网盘", sp = 10f, color = 0x99EFEAE2.toInt()).apply {
+        gravity = Gravity.CENTER
     }
     private val image = FixedSizeImageView(ctx)
     /** 横版卡片遇到只有竖版海报的条目（短剧 / 夸克转存）时，垫在后方的模糊放大底图。 */
@@ -910,7 +935,21 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
             }
             clipToOutline = true
         }
-        imageContainer.addView(fallbackTv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val glowSize = Theme.dp(ctx, 130)
+        placeholder.addView(placeholderGlow, FrameLayout.LayoutParams(glowSize, glowSize, Gravity.TOP or Gravity.END).apply {
+            setMargins(0, -glowSize / 3, -glowSize / 3, 0)
+        })
+        placeholderBody.addView(placeholderKicker)
+        placeholderBody.addView(placeholderTitle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Theme.dp(ctx, 14)
+            bottomMargin = Theme.dp(ctx, 12)
+        })
+        placeholderBody.addView(placeholderRule, LinearLayout.LayoutParams(Theme.dp(ctx, 26), Theme.dp(ctx, 2)))
+        placeholderBody.addView(placeholderFoot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Theme.dp(ctx, 12)
+        })
+        placeholder.addView(placeholderBody, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        imageContainer.addView(placeholder, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         posterBack.apply {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -1031,7 +1070,7 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         boundApp = app
         // 短剧 / 夸克本地条目的封面来自外部签名图床，统一显式放行；
         // 播放历史、首页「继续观看」与短剧各页面共用同一张卡片，无需逐处传参。
-        boundAllowExternal = allowExternalImage || item.id.startsWith("sl:") || item.id.startsWith("ql:")
+        boundAllowExternal = allowExternalImage || item.id.startsWith("sl:") || item.id.startsWith("ql:") || item.id.startsWith("share-tmp:")
         // 只有竖版海报、没有横版剧照的条目（短剧 / 夸克转存）在横版卡里改为居中完整展示 2:3 海报，
         // 后面垫一张模糊放大的同图，避免 16:9 居中裁剪切掉人物头部。
         val fit = wide && item.backdrop.isNullOrBlank() && !item.poster.isNullOrBlank()
@@ -1045,7 +1084,7 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
             else -> item.poster ?: item.backdrop
         }
         alternateImageUrl = if (portraitFit) null else (if (wide) item.poster else item.backdrop)?.takeIf { it != boundImageUrl }
-        if (fallbackTv.text.toString() != item.title) fallbackTv.text = item.title
+        applyPlaceholder(item)
         loadArt()
 
         val score = Rules.scoreText(item)
@@ -1116,18 +1155,41 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         }
     }
 
+    private fun applyPlaceholder(item: MediaItem) {
+        val clean = ShortDramaArtwork.displayTitle(item.title)
+        if (placeholderTitle.text.toString() != clean) placeholderTitle.text = clean
+        val foot = when {
+            item.id.startsWith("ql:") || item.genres.contains("短剧") -> "夸克网盘"
+            item.id.startsWith("share-tmp:") -> "网盘分享"
+            else -> "PANDA TV"
+        }
+        if (placeholderFoot.text.toString() != foot) placeholderFoot.text = foot
+        val colors = PLACEHOLDER_PALETTES[(item.title.hashCode() and 0x7FFFFFFF) % PLACEHOLDER_PALETTES.size]
+        placeholder.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
+            cornerRadius = Theme.dp(context, 10).toFloat()
+            setStroke(Theme.dp(context, 1), Theme.LINE_2)
+        }
+    }
+
     private fun loadArt() {
         val loader = boundApp?.images ?: return
-        fallbackTv.visibility = View.VISIBLE
+        if (boundImageUrl.isNullOrBlank()) {
+            placeholder.visibility = View.VISIBLE
+            return
+        }
+        placeholder.visibility = View.INVISIBLE
         if (portraitFit) {
             loader.load(posterBack, boundImageUrl, imgWidth, imgHeight, allowExternal = boundAllowExternal)
         }
         loader.load(image, boundImageUrl, if (portraitFit) posterFitW else imgWidth, imgHeight, onResult = { ok ->
-            if (ok) fallbackTv.visibility = View.INVISIBLE
-            else if (alternateImageUrl != null) {
-                boundImageUrl = alternateImageUrl
-                alternateImageUrl = null
-                loadArt()
+            if (!ok) {
+                if (alternateImageUrl != null) {
+                    boundImageUrl = alternateImageUrl
+                    alternateImageUrl = null
+                    loadArt()
+                } else {
+                    placeholder.visibility = View.VISIBLE
+                }
             }
         }, allowExternal = boundAllowExternal)
     }
@@ -1141,5 +1203,17 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         boundApp?.images?.cancelPending(image)
         boundApp?.images?.cancelPending(posterBack)
         super.onDetachedFromWindow()
+    }
+
+    private companion object {
+        /** 文字封面的深色渐变色板：与 Panda 墨色主题协调，按片名稳定分配。 */
+        val PLACEHOLDER_PALETTES = arrayOf(
+            intArrayOf(0xFF24463C.toInt(), 0xFF152622.toInt()),
+            intArrayOf(0xFF2C3556.toInt(), 0xFF161B2B.toInt()),
+            intArrayOf(0xFF4A2A36.toInt(), 0xFF23151C.toInt()),
+            intArrayOf(0xFF4B3B22.toInt(), 0xFF241C13.toInt()),
+            intArrayOf(0xFF2B4250.toInt(), 0xFF15232B.toInt()),
+            intArrayOf(0xFF3A2E52.toInt(), 0xFF1B1628.toInt()),
+        )
     }
 }

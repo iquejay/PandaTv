@@ -106,4 +106,17 @@ class ShortDramaBlocksTest {
         // 带 userInfo 的 URL 始终拒绝
         assertNull(Normalize.imageUrl("https://user:pass@example.org/a.jpg", allowExternal = true))
     }
+
+    @Test
+    fun `short drama artwork normalizes transfer and share titles for poster lookup`() {
+        assertEquals("霸总娇妻是大佬", ShortDramaArtwork.coreTitle("【热门短剧】霸总娇妻是大佬"))
+        assertEquals("霸总的天降娇妻超飒绝", ShortDramaArtwork.coreTitle("霸总的天降娇妻超飒绝 (15集) | 短剧"))
+        assertEquals("霸总的替嫁娇妻", ShortDramaArtwork.coreTitle("霸总的替嫁娇妻（合集）"))
+        assertEquals("霸总娇妻是大佬", ShortDramaArtwork.displayTitle("【热门短剧】霸总娇妻是大佬"))
+
+        assertTrue(ShortDramaArtwork.matches("【热门短剧】霸总娇妻是大佬", "霸总娇妻是大佬"))
+        assertTrue(ShortDramaArtwork.matches("战神，我从北境归来", "战神，我从北境归来 短剧"))
+        assertFalse(ShortDramaArtwork.matches("霸总", "霸总娇妻是大佬"))
+        assertFalse(ShortDramaArtwork.matches("战神归来", "霸总的天降娇妻超飒绝"))
+    }
 }

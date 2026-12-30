@@ -12,6 +12,7 @@ import app.panda.tv.model.HistoryEntry
 import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
 import app.panda.tv.model.Rules
+import app.panda.tv.shortline.ShortDramaArtwork
 import app.panda.tv.shortline.ShortDramaBlockLoader
 import app.panda.tv.shortline.ShortDramaCatalog
 import app.panda.tv.shortline.ShortDramaMoreKey
@@ -145,6 +146,8 @@ class ShortDramaMoreScreen(
                         cursor = ""
                         items.clear()
                         items.addAll(quarkItems())
+                        val base = items.toList()
+                        scope.launch { enrichQuarkPosters(base) }
                     }
                     ShortDramaMoreKey.CONTINUE -> {
                         local = true
@@ -207,6 +210,17 @@ class ShortDramaMoreScreen(
         hint.removeCallbacks(hideHint)
         hint.text = text
         hint.visibility = View.VISIBLE
+    }
+
+    /** 转存条目只有标题，后台按剧名补海报后局部刷新，不阻塞页面出现。 */
+    private suspend fun enrichQuarkPosters(base: List<MediaItem>) {
+        if (base.isEmpty() || base.all { !it.poster.isNullOrBlank() }) return
+        val filled = ShortDramaArtwork.fill(nav.app, runtime, base)
+        if (destroyed || moreKey != ShortDramaMoreKey.MY_QUARK) return
+        val byId = filled.associateBy { it.id }
+        var changed = false
+        items.replaceAll { old -> byId[old.id]?.also { if (it.poster != old.poster) changed = true } ?: old }
+        if (changed) adapter.notifyDataSetChanged()
     }
 
     private fun quarkItems(): List<MediaItem> = nav.app.tvBox.transferRecords()

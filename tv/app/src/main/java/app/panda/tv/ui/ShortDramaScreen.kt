@@ -16,6 +16,7 @@ import app.panda.tv.model.MediaType
 import app.panda.tv.tvbox.MediaHit
 import app.panda.tv.tvbox.QrCodeRenderer
 import app.panda.tv.tvbox.QuarkSaveLayout
+import app.panda.tv.shortline.ShortDramaArtwork
 import app.panda.tv.shortline.ShortDramaBlock
 import app.panda.tv.shortline.ShortDramaCatalog
 import app.panda.tv.shortline.ShortDramaMoreKey
@@ -26,16 +27,12 @@ import app.panda.tv.shortline.ShortLineKey
 import app.panda.tv.shortline.ShortLineRuntime
 import app.panda.tv.shortline.ShortLineStatus
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -142,7 +139,6 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private var shareHasMore = false
     private var qrOverlay: View? = null
     private val shareItems = HashMap<String, MediaHit>()
-    private val posterCache = HashMap<String, String?>()
 
     override val view: View get() = root
 
@@ -349,33 +345,9 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         return added
     }
 
-    /** 转存记录 / 公开分享没有自带封面时，按清洗片名 best-effort 回填豆瓣海报（带内存缓存）。 */
-    private suspend fun fillPosters(source: List<MediaItem>): List<MediaItem> {
-        val missing = source.indices.filter { source[it].poster.isNullOrBlank() }.take(12)
-        if (missing.isEmpty()) return source
-        val out = source.toMutableList()
-        val gate = Semaphore(3)
-        coroutineScope {
-            val jobs = missing.map { idx ->
-                async {
-                    gate.withPermit {
-                        val title = app.panda.tv.tvbox.QuarkNameNormalizer.cleanTitle(source[idx].title).ifBlank { source[idx].title }
-                        val cached = synchronized(posterCache) { posterCache[title] }
-                        if (synchronized(posterCache) { posterCache.containsKey(title) }) return@withPermit cached
-                        val found = runCatching { nav.app.douban.suggest(title) }.getOrNull()
-                            ?.firstOrNull { it.poster != null && (it.title.contains(title) || title.contains(it.title)) }?.poster
-                        synchronized(posterCache) { posterCache[title] = found }
-                        found
-                    }
-                }
-            }
-            missing.forEachIndexed { n, idx ->
-                val poster = jobs[n].await()
-                if (!poster.isNullOrBlank()) out[idx] = out[idx].copy(poster = poster)
-            }
-        }
-        return out
-    }
+    /** 转存记录 / 公开分享没有自带封面时，按清洗片名 best-effort 回填短剧源 / 豆瓣海报。 */
+    private suspend fun fillPosters(source: List<MediaItem>): List<MediaItem> =
+        ShortDramaArtwork.fill(nav.app, runtime, source)
 
     private fun probeAndLoad() {
         if (probeJob?.isActive == true) return
