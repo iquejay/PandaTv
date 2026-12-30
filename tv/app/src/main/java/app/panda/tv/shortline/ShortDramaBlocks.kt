@@ -1,16 +1,12 @@
 package app.panda.tv.shortline
 
 import app.panda.tv.model.MediaItem
-import app.panda.tv.model.MediaType
-import app.panda.tv.tvbox.QuarkSaveLayout
-import app.panda.tv.tvbox.QuarkTransferStore
 
 /** 短剧「更多」二级页的取数入口；可用短字符串序列化进导航 Bundle。 */
 sealed class ShortDramaMoreKey {
     data object RANK : ShortDramaMoreKey()
     data object NEW : ShortDramaMoreKey()
     data object DISCOVER : ShortDramaMoreKey()
-    data object MY_QUARK : ShortDramaMoreKey()
     data object CONTINUE : ShortDramaMoreKey()
     data class CATEGORY(val keyword: String) : ShortDramaMoreKey()
 
@@ -19,7 +15,6 @@ sealed class ShortDramaMoreKey {
             RANK -> "热播榜"
             NEW -> "最新上线"
             DISCOVER -> "猜你想看"
-            MY_QUARK -> "我的夸克转存"
             CONTINUE -> "继续观看"
             is CATEGORY -> keyword
         }
@@ -28,7 +23,6 @@ sealed class ShortDramaMoreKey {
         RANK -> "RANK"
         NEW -> "NEW"
         DISCOVER -> "DISCOVER"
-        MY_QUARK -> "MY_QUARK"
         CONTINUE -> "CONTINUE"
         is CATEGORY -> "CATEGORY:$keyword"
     }
@@ -39,7 +33,6 @@ sealed class ShortDramaMoreKey {
             raw == "RANK" -> RANK
             raw == "NEW" -> NEW
             raw == "DISCOVER" -> DISCOVER
-            raw == "MY_QUARK" -> MY_QUARK
             raw == "CONTINUE" -> CONTINUE
             raw.startsWith("CATEGORY:") -> raw.removePrefix("CATEGORY:").takeIf { it.isNotBlank() }?.let(::CATEGORY)
             else -> null
@@ -75,23 +68,5 @@ data class ShortDramaBlock(
 
         fun discoverRow(items: List<MediaItem>) =
             ShortDramaBlock("discover", "猜你想看", items, moreKey = ShortDramaMoreKey.DISCOVER, sourceTag = "discover")
-
-        fun quarkRow(items: List<MediaItem>) =
-            ShortDramaBlock("myquark", "我的夸克转存", items, moreKey = ShortDramaMoreKey.MY_QUARK, sourceTag = "quark")
-
-        /**
-         * 转存记录 → 短剧条目：只收真实落点分类为「短剧」的记录（旧记录按标题短剧标记兜底），
-         * 电影 / 电视剧 / 综艺等一律不进短剧页「我的夸克转存」行与搜索结果。
-         */
-        fun quarkItems(records: List<QuarkTransferStore.Record>): List<MediaItem> =
-            records.filter { QuarkSaveLayout.isShortDramaTransfer(it) }.map { r ->
-                MediaItem(
-                    id = r.itemId,
-                    title = r.itemTitle.ifBlank { r.savedName }.ifBlank { "未命名" },
-                    type = MediaType.TV,
-                    genres = listOf(QuarkSaveLayout.DIR_SHORT),
-                    year = null,
-                )
-            }
     }
 }

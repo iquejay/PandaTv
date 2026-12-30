@@ -4,7 +4,6 @@ import app.panda.tv.model.MediaItem
 import app.panda.tv.shortline.ShortDramaMoreKey.CATEGORY
 import app.panda.tv.shortline.ShortDramaMoreKey.CONTINUE
 import app.panda.tv.shortline.ShortDramaMoreKey.DISCOVER
-import app.panda.tv.shortline.ShortDramaMoreKey.MY_QUARK
 import app.panda.tv.shortline.ShortDramaMoreKey.NEW
 import app.panda.tv.shortline.ShortDramaMoreKey.RANK
 
@@ -32,7 +31,7 @@ object ShortDramaBlockCursor {
  * 短剧分块取数：保留来源标签，不打平。
  * - 热播榜 / 最新上线 / 猜你想看 / 分类：优先原生 SDK（`ShortLineLocalSdk`）独立通道与游标；
  * - 其它线路（local-a / gateway / cloud）退回关键词搜索逐页，保证线路切换后仍可用；
- * - 「我的夸克转存」「继续观看」由界面读本地记录与历史，不走网络。
+ * - 「继续观看」由界面读本地历史，不走网络。
  */
 class ShortDramaBlockLoader(private val runtime: ShortLineRuntime) {
 
@@ -50,7 +49,7 @@ class ShortDramaBlockLoader(private val runtime: ShortLineRuntime) {
                 ?: fallback(source, ShortLineSource.HOME_KEYWORD, "", cursor)
             is CATEGORY -> sdk?.keywordPage(key.keyword, cursor)?.mapped(origin, key.keyword)
                 ?: fallback(source, key.keyword, key.keyword, cursor)
-            MY_QUARK, CONTINUE -> ShortDramaBlockPage()
+            CONTINUE -> ShortDramaBlockPage()
         }
     }
 

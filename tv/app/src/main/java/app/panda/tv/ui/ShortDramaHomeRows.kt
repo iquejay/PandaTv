@@ -11,7 +11,6 @@ import androidx.recyclerview.widget.RecyclerView
 import app.panda.tv.model.HistoryEntry
 import app.panda.tv.model.MediaItem
 import app.panda.tv.model.Rules
-import app.panda.tv.shortline.ShortDramaArtwork
 import app.panda.tv.shortline.ShortDramaBlock
 import app.panda.tv.shortline.ShortDramaBlockLoader
 import app.panda.tv.shortline.ShortDramaCatalog
@@ -33,7 +32,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * 短剧 Tab 首页的分块横滑内容区（设计稿 01 / 02）：
- * 继续观看 → 热播榜 → 最新上线 → 题材推荐行 ×16 → 我的夸克转存。
+ * 继续观看 → 热播榜 → 最新上线 → 题材推荐行 ×16。
  * 每行保留来源标签与独立游标，行尾「更多」进二级平铺页，行内右滑到底可追加下一页。
  */
 class ShortDramaHomeRows(
@@ -52,7 +51,6 @@ class ShortDramaHomeRows(
     private val history = HashMap<String, HistoryEntry>()
     private val ranked = HashMap<String, Boolean>()
     private val fresh = HashMap<String, Boolean>()
-    private val blank = HashMap<String, Boolean>()
     private val adapter = BlockAdapter()
     private val loadJobs = HashMap<String, Job>()
 
@@ -155,10 +153,10 @@ class ShortDramaHomeRows(
 
     /** 还没有任何线上行且所有通道都已试过（首轮全失败）时，返回首页需要整体重试。 */
     fun needsReload(): Boolean =
-        blocks.none { it.key != "continue" && it.key != "myquark" } &&
+        blocks.none { it.key != "continue" } &&
             onlineKeys().all { it.encode() in attempted }
 
-    /** 初始化 / 重新加载线上分块；本地行（继续观看 / 我的夸克转存）只做刷新，不触发网络。 */
+    /** 初始化 / 重新加载线上分块；本地行（继续观看）只做刷新，不触发网络。 */
     fun load(freshProbe: Boolean = false) {
         pendingMoreFocus = null
         mainJob?.cancel()
@@ -166,7 +164,7 @@ class ShortDramaHomeRows(
         loadJobs.clear()
         cursors.clear()
         attempted.clear()
-        val keepLocal = blocks.filter { it.key == "continue" || it.key == "myquark" }
+        val keepLocal = blocks.filter { it.key == "continue" }
         submit(keepLocal)
         launchFetch(freshProbe)
     }
@@ -194,34 +192,15 @@ class ShortDramaHomeRows(
         }
     }
 
-    /** 历史 / 转存记录更新时调用，不影响已加载的线上分块与焦点。 */
+    /** 播放历史更新时调用，不影响已加载的线上分块与焦点。 */
     fun refreshLocal() {
         if (destroyed) return
         val cont = continueItems()
-        val quark = quarkItems()
         val next = ArrayList<ShortDramaBlock>()
-        blocks.filter { it.key == "continue" || it.key == "myquark" }.forEach { next.add(it) }
+        blocks.filter { it.key == "continue" }.forEach { next.add(it) }
         next.forEach { blocks.remove(it) }
         if (cont.isNotEmpty()) blocks.add(0, ShortDramaBlock.continueRow(cont))
-        if (quark.isNotEmpty()) blocks.add(ShortDramaBlock.quarkRow(quark))
         submit(blocks.toList())
-        enrichQuarkPosters(quark)
-    }
-
-    /** 转存行只有标题，后台按剧名补海报后局部刷新该行，不阻塞其他分块。 */
-    private fun enrichQuarkPosters(base: List<MediaItem>) {
-        if (base.isEmpty() || base.all { !it.poster.isNullOrBlank() }) return
-        scope.launch {
-            val filled = ShortDramaArtwork.fill(nav.app, runtime, base)
-            if (destroyed) return@launch
-            val idx = blocks.indexOfFirst { it.key == "myquark" }
-            if (idx < 0) return@launch
-            val byId = filled.associateBy { it.id }
-            val updated = blocks[idx].copy(items = blocks[idx].items.map { byId[it.id] ?: it })
-            if (updated == blocks[idx]) return@launch
-            blocks[idx] = updated
-            submit(blocks.toList())
-        }
     }
 
     private suspend fun fetchBlock(key: ShortDramaMoreKey) {
@@ -250,13 +229,12 @@ class ShortDramaHomeRows(
         }
     }
 
-    /** 首页行序：继续观看 → 热播榜 → 最新上线 → 猜你想看 → 题材行（KEYWORDS 优先，其次 EXTRA）→ 我的夸克转存。 */
+    /** 首页行序：继续观看 → 热播榜 → 最新上线 → 猜你想看 → 题材行（KEYWORDS 优先，其次 EXTRA）。 */
     private fun displayOrder(block: ShortDramaBlock): Int = when {
         block.key == "continue" -> 0
         block.key == "rank" -> 1
         block.key == "new" -> 2
         block.key == "discover" -> 3
-        block.key == "myquark" -> 100
         block.key.startsWith("cat:") -> {
             val kw = block.key.removePrefix("cat:")
             val kwIndex = ShortLineCategories.KEYWORDS.indexOf(kw)
@@ -274,7 +252,6 @@ class ShortDramaHomeRows(
         cursors[block.key] = cursor
         ranked[block.key] = block.ranked
         fresh[block.key] = block.key == "new"
-        blank[block.key] = block.key == "myquark"
         block.items.forEach { ShortDramaCatalog.remember(it) }
     }
 
@@ -290,8 +267,6 @@ class ShortDramaHomeRows(
             }
         }
     }
-
-    private fun quarkItems(): List<MediaItem> = ShortDramaBlock.quarkItems(nav.app.tvBox.transferRecords())
 
     private fun submit(next: List<ShortDramaBlock>) {
         val old = blocks.toList()
@@ -464,7 +439,6 @@ class ShortDramaHomeRows(
             private var key = ""
             private var isRanked = false
             private var isNew = false
-            private var isQuark = false
 
             init {
                 setHasStableIds(true)
@@ -474,7 +448,6 @@ class ShortDramaHomeRows(
                 key = b.key
                 isRanked = ranked[b.key] == true
                 isNew = fresh[b.key] == true
-                isQuark = blank[b.key] == true
                 if (items == b.items && attached) return
                 items = b.items
                 notifyDataSetChanged()
@@ -498,7 +471,6 @@ class ShortDramaHomeRows(
                     h != null -> null
                     isRanked -> "${position + 1}"
                     isNew && position < 3 -> "新"
-                    isQuark -> "已转存"
                     else -> null
                 }
                 holder.card.bind(
@@ -507,7 +479,6 @@ class ShortDramaHomeRows(
                     subtitleOverride = sub,
                     progressPct = pct,
                     statusOverride = badge,
-                    allowExternalImage = isQuark,
                 )
                 val play = View.OnClickListener { nav.openPlayer(item.id) }
                 holder.card.setOnClickListener(play)

@@ -17,7 +17,6 @@ import app.panda.tv.tvbox.MediaHit
 import app.panda.tv.tvbox.QrCodeRenderer
 import app.panda.tv.tvbox.QuarkSaveLayout
 import app.panda.tv.shortline.ShortDramaArtwork
-import app.panda.tv.shortline.ShortDramaBlock
 import app.panda.tv.shortline.ShortDramaCatalog
 import app.panda.tv.shortline.ShortDramaMoreKey
 import app.panda.tv.shortline.ShortDramaRoute
@@ -40,7 +39,7 @@ import kotlinx.coroutines.withContext
  *
  * 当前实现：红果线路海报墙（互备链 `local-a → local-b → gateway → cloud` 探测通过后由生效线路取数）、
  * 「线路 ›」面板（S15：状态展示 + 确认键手选偏好线路 + 触发重探）、确认键直接走 `nav.openPlayer` 进统一播放链路。
- * 三条基础内容线路（内置短剧源 / 我的夸克转存 / 网盘公开分享）待 S2 就绪后接入，先在面板中以「暂不可用」占位。
+ * 两条基础内容线路（内置短剧源 / 网盘公开分享）在「线路 ›」面板中切换。
  */
 class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     override val activeTab: String = "shortdrama"
@@ -259,13 +258,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         moreTypesBtn.visibility = if (blockMode) View.VISIBLE else View.GONE
         (searchBtn.getChildAt(0) as? TextView)?.text = "搜索"
         if (!blockMode) categoryFilter = ""
-        val visible = filterChips.filter { (mode, _) ->
-            when (mode) {
-                FilterMode.SAVED -> sourceMode == MODE_QUARK
-                FilterMode.HOT, FilterMode.NEW -> sourceMode != MODE_QUARK
-                else -> true
-            }
-        }
+        val visible = filterChips
         if (filterMode !in visible) filterMode = FilterMode.ALL
         for ((mode, chip) in filterChips) {
             chip.visibility = if (!blockMode && mode in visible) View.VISIBLE else View.GONE
@@ -285,17 +278,13 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         else Theme.focusBox(ctx, normalBg = Color.TRANSPARENT, focusedBg = Theme.FILL_2, normalStroke = 0, radiusDp = 999)
     }
 
-    /** 在当前线路数据源内按筛选条件（分类 / 热播 / 最新 / 已转存）与搜索词过滤，不跨线路聚合。 */
+    /** 在当前线路数据源内按筛选条件（分类 / 热播 / 最新）与搜索词过滤，不跨线路聚合。 */
     private fun applyDisplay() {
-        val savedTitles = if (filterMode == FilterMode.SAVED && categoryFilter.isEmpty()) {
-            nav.app.tvBox.transferRecords().map { it.savedName }.toHashSet()
-        } else emptySet()
         val filtered = when {
             categoryFilter.isNotEmpty() -> sourceItems.filter { categoryFilter in it.genres }
-            filterMode == FilterMode.ALL -> sourceItems
             filterMode == FilterMode.HOT -> sourceItems.filter { ShortLineCategories.HOT in it.genres }.ifEmpty { sourceItems.take(24) }
             filterMode == FilterMode.NEW -> sourceItems.filter { ShortLineCategories.NEW in it.genres }.ifEmpty { sourceItems.asReversed() }
-            else -> sourceItems.filter { item -> savedTitles.any { it.contains(item.title) || item.title.contains(it) } }
+            else -> sourceItems
         }
         val shown = if (searchQuery.isEmpty()) filtered else filtered.filter { it.title.contains(searchQuery, ignoreCase = true) }
         items.clear()
@@ -384,10 +373,6 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         loadJob = scope.launch {
             try {
                 val mapped: List<MediaItem> = when (sourceMode) {
-                    MODE_QUARK -> withContext(Dispatchers.IO) {
-                        // 只展示短剧类转存记录（PandaTV转存/短剧，兼容标题带短剧标记的旧记录），电影 / 电视剧 / 综艺不混入。
-                        fillPosters(ShortDramaBlock.quarkItems(nav.app.tvBox.transferRecords()))
-                    }
                     MODE_SHARE -> {
                         val keyword = searchQuery.ifBlank { WALL_KEYWORD }
                         val raw = withContext(Dispatchers.IO) {
@@ -565,7 +550,6 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         val msg = when {
             searchQuery.isNotEmpty() -> "没有找到「$searchQuery」相关的短剧，试试其他关键词"
             categoryFilter.isNotEmpty() -> "「$categoryFilter」分类暂时没有短剧，换个分类看看"
-            sourceMode == MODE_QUARK -> "还没有转存的短剧：在「网盘公开分享」线路找到短剧转存后会出现在这里"
             sourceMode == MODE_SHARE -> "网盘分享里暂时没搜到短剧，稍后重试"
             else -> "短剧线路暂时不可用，稍后会自动重试"
         }
@@ -615,7 +599,6 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         })
         card.addView(sectionLabel("基础内容"))
         card.addView(baseRow("内置短剧源", "已收录合规影视源里的短剧", MODE_LINE, baseStatus(MODE_LINE)))
-        card.addView(baseRow("我的夸克转存", "PandaTV转存里的短剧", MODE_QUARK, baseStatus(MODE_QUARK)))
         card.addView(baseRow("网盘公开分享", "网盘分享命中的短剧", MODE_SHARE, baseStatus(MODE_SHARE)))
         card.addView(sectionLabel("技术预览 · 红果"))
         panelStatus.clear()
@@ -656,10 +639,6 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
     private fun baseStatus(mode: Int): String = when (mode) {
         MODE_LINE -> if (runtime.activeKey() != null) "可用" else "待探测"
-        MODE_QUARK -> {
-            val n = nav.app.tvBox.transferRecords().count { QuarkSaveLayout.isShortDramaTransfer(it) }
-            if (n == 0) "暂无短剧" else "$n 部"
-        }
         else -> "在线"
     }
 
@@ -728,7 +707,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                     return@setOnClickListener
                 }
                 runtime.selectPreferred(key)
-                // 红果线路属于线上短剧源：从夸克 / 公开分享线路或别的红果线路切过来时回到线上源并清筛选。
+                // 红果线路属于线上短剧源：从公开分享线路或别的红果线路切过来时回到线上源并清筛选。
                 sourceMode = MODE_LINE
                 filterMode = FilterMode.ALL
                 categoryFilter = ""
@@ -898,13 +877,12 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
 
     private enum class FilterMode(val label: String) {
-        ALL("全部"), HOT("热播"), NEW("最新"), SAVED("已转存"),
+        ALL("全部"), HOT("热播"), NEW("最新"),
     }
 
     private companion object {
         const val MODE_LINE = 0
-        const val MODE_QUARK = 1
-        const val MODE_SHARE = 2
+        const val MODE_SHARE = 1
         const val COLUMNS = 6
         const val WALL_KEYWORD = "短剧"
         const val PROBE_TTL_MS = 30 * 60_000L

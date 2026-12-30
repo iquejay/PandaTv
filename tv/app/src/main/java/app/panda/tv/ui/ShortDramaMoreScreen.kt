@@ -10,15 +10,12 @@ import android.widget.LinearLayout
 import androidx.recyclerview.widget.RecyclerView
 import app.panda.tv.model.HistoryEntry
 import app.panda.tv.model.MediaItem
-import app.panda.tv.model.MediaType
 import app.panda.tv.model.Rules
-import app.panda.tv.shortline.ShortDramaArtwork
 import app.panda.tv.shortline.ShortDramaBlockLoader
 import app.panda.tv.shortline.ShortDramaCatalog
 import app.panda.tv.shortline.ShortDramaMoreKey
 import app.panda.tv.shortline.ShortDramaRoute
 import app.panda.tv.shortline.ShortLineRuntime
-import app.panda.tv.tvbox.QuarkSaveLayout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,7 +24,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 「更多」二级平铺页（设计稿 05）：热播榜 / 最新上线 / 猜你想看 / 类型 / 我的夸克转存 / 继续观看。 */
+/** 「更多」二级平铺页（设计稿 05）：热播榜 / 最新上线 / 猜你想看 / 类型 / 继续观看。 */
 class ShortDramaMoreScreen(
     ctx: Context,
     nav: Navigator,
@@ -141,14 +138,6 @@ class ShortDramaMoreScreen(
         job = scope.launch {
             try {
                 when (moreKey) {
-                    ShortDramaMoreKey.MY_QUARK -> {
-                        local = true
-                        cursor = ""
-                        items.clear()
-                        items.addAll(quarkItems())
-                        val base = items.toList()
-                        scope.launch { enrichQuarkPosters(base) }
-                    }
                     ShortDramaMoreKey.CONTINUE -> {
                         local = true
                         cursor = ""
@@ -212,29 +201,6 @@ class ShortDramaMoreScreen(
         hint.visibility = View.VISIBLE
     }
 
-    /** 转存条目只有标题，后台按剧名补海报后局部刷新，不阻塞页面出现。 */
-    private suspend fun enrichQuarkPosters(base: List<MediaItem>) {
-        if (base.isEmpty() || base.all { !it.poster.isNullOrBlank() }) return
-        val filled = ShortDramaArtwork.fill(nav.app, runtime, base)
-        if (destroyed || moreKey != ShortDramaMoreKey.MY_QUARK) return
-        val byId = filled.associateBy { it.id }
-        var changed = false
-        items.replaceAll { old -> byId[old.id]?.also { if (it.poster != old.poster) changed = true } ?: old }
-        if (changed) adapter.notifyDataSetChanged()
-    }
-
-    private fun quarkItems(): List<MediaItem> = nav.app.tvBox.transferRecords()
-        .filter { QuarkSaveLayout.isShortDramaTransfer(it) }
-        .map { r ->
-            MediaItem(
-                id = r.itemId,
-                title = r.itemTitle.ifBlank { r.savedName }.ifBlank { "未命名" },
-                type = MediaType.TV,
-                genres = listOf(QuarkSaveLayout.DIR_SHORT),
-                year = null,
-            )
-        }
-
     private fun continueItems(): List<MediaItem> {
         val entries = Rules.continuing(nav.app.userStore.get().history).filter { ShortDramaRoute.isShortDrama(it.id) }
         return entries.mapNotNull { h ->
@@ -277,11 +243,9 @@ class ShortDramaMoreScreen(
                 h != null -> null
                 moreKey == ShortDramaMoreKey.RANK -> "${position + 1}"
                 moreKey == ShortDramaMoreKey.NEW && position < 3 -> "新"
-                moreKey == ShortDramaMoreKey.MY_QUARK -> "已转存"
                 else -> null
             }
-            val external = moreKey == ShortDramaMoreKey.MY_QUARK
-            holder.card.bind(nav.app, item, subtitleOverride = sub, progressPct = pct, statusOverride = badge, allowExternalImage = external)
+            holder.card.bind(nav.app, item, subtitleOverride = sub, progressPct = pct, statusOverride = badge)
             val play = View.OnClickListener { nav.openPlayer(item.id) }
             holder.card.setOnClickListener(play)
             holder.card.setOnLongClickListener { play.onClick(it); true }

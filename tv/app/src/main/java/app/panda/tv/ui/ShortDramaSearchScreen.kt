@@ -18,7 +18,6 @@ import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
 import app.panda.tv.model.SearchScope
 import app.panda.tv.model.StateAction
-import app.panda.tv.shortline.ShortDramaBlock
 import app.panda.tv.shortline.ShortDramaBlockLoader
 import app.panda.tv.shortline.ShortDramaCatalog
 import app.panda.tv.shortline.ShortDramaArtwork
@@ -39,7 +38,7 @@ import kotlinx.coroutines.withContext
 /**
  * 短剧独立搜索页（设计稿 06 / 07）：
  * 入口态提供最近搜索（SHORT_DRAMA scope）、热门词、类型快捷入口与「猜你想看」；
- * 结果态按「全部 / 内置短剧源 / 我的夸克转存 / 网盘公开分享」分栏，各来源独立分页不混排。
+ * 结果态按「全部 / 内置短剧源 / 网盘公开分享」分栏，各来源独立分页不混排。
  */
 class ShortDramaSearchScreen(
     ctx: Context,
@@ -113,7 +112,6 @@ class ShortDramaSearchScreen(
     private val filterBtns = LinkedHashMap<Source, LinearLayout>()
     private val shareHits = HashMap<String, MediaHit>()
     private val lineItems = ArrayList<MediaItem>()
-    private val quarkItems = ArrayList<MediaItem>()
     private val shareItems = ArrayList<MediaItem>()
     private val shown = ArrayList<MediaItem>()
     private val adapter = GridAdapter()
@@ -379,7 +377,6 @@ class ShortDramaSearchScreen(
     private fun clear() {
         query = ""
         lineItems.clear()
-        quarkItems.clear()
         shareItems.clear()
         shareHits.clear()
         shown.clear()
@@ -416,9 +413,8 @@ class ShortDramaSearchScreen(
     }
 
     private fun displayItems(): List<MediaItem> = when (source) {
-        Source.ALL -> lineItems + quarkItems + shareItems
+        Source.ALL -> lineItems + shareItems
         Source.LINE -> lineItems
-        Source.QUARK -> quarkItems
         Source.SHARE -> shareItems
     }
 
@@ -438,7 +434,6 @@ class ShortDramaSearchScreen(
         val q = query
         searchJob = scope.launch {
             lineItems.clear()
-            quarkItems.clear()
             shareItems.clear()
             shareHits.clear()
             lineCursor = ""
@@ -453,14 +448,6 @@ class ShortDramaSearchScreen(
                 lineCursor = page?.cursor.orEmpty()
                 lineHasMore = lineCursor.isNotEmpty()
             }
-            val quarkDeferred = launch(Dispatchers.IO) {
-                val hits = nav.app.tvBox.transferRecords().filter { QuarkSaveLayout.isShortDramaTransfer(it) }
-                    .filter { it.itemTitle.contains(q, ignoreCase = true) || it.savedName.contains(q, ignoreCase = true) }
-                withContext(Dispatchers.Main.immediate) {
-                    if (destroyed || query != q) return@withContext
-                    quarkItems.addAll(ShortDramaBlock.quarkItems(hits))
-                }
-            }
             val shareDeferred = launch(Dispatchers.IO) {
                 val raw = runCatching { nav.app.tvBox.shareSearch.search(q, 1).getOrNull() }.getOrNull().orEmpty()
                     .filter { QuarkSaveLayout.isShortDramaShareTitle(it.title) && it.title.contains(q, ignoreCase = true) }
@@ -472,24 +459,21 @@ class ShortDramaSearchScreen(
                 }
             }
             lineDeferred.join()
-            quarkDeferred.join()
             shareDeferred.join()
             if (destroyed || query != q) return@launch
             loading = false
             refreshShown()
-            // 转存 / 公开分享条目只有标题，先出结果，再后台按剧名补海报，避免搜索等待。
+            // 公开分享条目只有标题，先出结果，再后台按剧名补海报，避免搜索等待。
             enrichLocalPosters(q)
         }
     }
 
     private suspend fun enrichLocalPosters(q: String) {
-        val local = quarkItems + shareItems
-        if (local.isEmpty()) return
-        val filled = ShortDramaArtwork.fill(nav.app, runtime, local)
+        if (shareItems.isEmpty()) return
+        val filled = ShortDramaArtwork.fill(nav.app, runtime, shareItems)
         if (destroyed || query != q) return
         val byId = filled.associateBy { it.id }
         var changed = false
-        quarkItems.replaceAll { old -> byId[old.id]?.also { if (it.poster != old.poster) changed = true } ?: old }
         shareItems.replaceAll { old -> byId[old.id]?.also { if (it.poster != old.poster) changed = true } ?: old }
         if (changed) adapter.notifyDataSetChanged()
     }
@@ -580,7 +564,7 @@ class ShortDramaSearchScreen(
     }
 
     private enum class Source(val label: String) {
-        ALL("全部"), LINE("内置短剧源"), QUARK("我的夸克转存"), SHARE("网盘公开分享"),
+        ALL("全部"), LINE("内置短剧源"), SHARE("网盘公开分享"),
     }
 
     private inner class GridAdapter : RecyclerView.Adapter<GridAdapter.VH>() {
@@ -591,20 +575,14 @@ class ShortDramaSearchScreen(
 
         override fun onBindViewHolder(holder: VH, position: Int) {
             val item = shown[position]
-            val fromQuark = item.id in quarkItems.map { it.id }
             val fromShare = item.id in shareItems.map { it.id }
-            val origin = when {
-                fromQuark -> "我的夸克"
-                fromShare -> "网盘分享"
-                else -> "内置源"
-            }
+            val origin = if (fromShare) "网盘分享" else "内置源"
             val sub = listOfNotNull(origin, item.episodes?.let { "$it 集" }).joinToString(" · ")
             holder.card.bind(
                 nav.app,
                 item,
                 subtitleOverride = sub,
-                statusOverride = if (fromQuark) "已转存" else null,
-                allowExternalImage = fromQuark || fromShare,
+                allowExternalImage = fromShare,
             )
             val click = View.OnClickListener {
                 if (fromShare) playShare(item.id) else nav.openPlayer(item.id)

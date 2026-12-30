@@ -47,7 +47,6 @@ object QuarkSaveLayout {
 
     /**
      * 转存记录是否短剧：有分类字段时以真实落点分类为准；旧记录（无分类字段）才按标题短剧标记兜底。
-     * 短剧页「我的夸克转存」只展示这里判为短剧的记录，电影 / 电视剧 / 综艺等不混入。
      */
     fun isShortDramaTransfer(record: QuarkTransferStore.Record): Boolean =
         if (record.category.isNotBlank()) {
