@@ -135,6 +135,8 @@ abstract class Screen(val ctx: Context, val nav: Navigator) {
     }
 
     protected open fun onRouteFocusRestored() {}
+    /** 从子页面返回本页时的自定义焦点恢复；返回 true 表示已自行处理，跳过默认焦点恢复。 */
+    open fun restoreReturnFocus(): Boolean = false
     open fun onShown() {}
     open fun onHidden() {}
     open fun onDestroy() {}

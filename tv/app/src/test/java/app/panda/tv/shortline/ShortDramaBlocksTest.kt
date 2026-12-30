@@ -3,6 +3,8 @@ package app.panda.tv.shortline
 import app.panda.tv.data.Normalize
 import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
+import app.panda.tv.tvbox.QuarkSaveLayout
+import app.panda.tv.tvbox.QuarkTransferStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -57,6 +59,38 @@ class ShortDramaBlocksTest {
         assertEquals("", ShortDramaBlockCursor.nextSdkCursor("next", hasMore = false, prev = ""))
         assertEquals("", ShortDramaBlockCursor.nextSdkCursor("same", hasMore = true, prev = "same"))
         assertEquals("", ShortDramaBlockCursor.nextSdkCursor("  ", hasMore = true, prev = ""))
+    }
+
+    @Test
+    fun `quark row items only contain short drama transfers`() {
+        // 写入侧：短剧分享转存落到「PandaTV转存/短剧」，记录分类为短剧
+        val savedShort = QuarkTransferStore.Record(
+            itemId = "ql:short-1",
+            itemTitle = "闪婚",
+            savedName = "闪婚",
+            topFid = "f1",
+            savedAt = 10L,
+            category = QuarkSaveLayout.DIR_SHORT,
+        )
+        // 旧记录无分类字段：标题带短剧标记 → 仍算短剧
+        val legacyShort = QuarkTransferStore.Record(
+            itemId = "ql:short-2",
+            itemTitle = "霸总的契约新娘 短剧",
+            savedName = "霸总的契约新娘",
+            topFid = "f2",
+            savedAt = 9L,
+        )
+        // 电影 / 电视剧 / 综艺记录不得混入
+        val movie = QuarkTransferStore.Record(itemId = "ql:movie", itemTitle = "满江红", savedName = "满江红 4K", topFid = "f3", savedAt = 8L, category = QuarkSaveLayout.DIR_MOVIE)
+        val tv = QuarkTransferStore.Record(itemId = "ql:tv", itemTitle = "九门", savedName = "九门 全30集", topFid = "f4", savedAt = 7L, category = QuarkSaveLayout.DIR_TV)
+        val variety = QuarkTransferStore.Record(itemId = "ql:var", itemTitle = "奔跑吧", savedName = "奔跑吧", topFid = "f5", savedAt = 6L, category = QuarkSaveLayout.DIR_VARIETY)
+
+        val items = ShortDramaBlock.quarkItems(listOf(savedShort, legacyShort, movie, tv, variety))
+        assertEquals(listOf("ql:short-1", "ql:short-2"), items.map { it.id })
+        assertEquals(listOf("闪婚", "霸总的契约新娘 短剧"), items.map { it.title })
+        assertTrue(items.all { QuarkSaveLayout.DIR_SHORT in it.genres })
+        assertEquals("myquark", ShortDramaBlock.quarkRow(items).key)
+        assertEquals(ShortDramaMoreKey.MY_QUARK, ShortDramaBlock.quarkRow(items).moreKey)
     }
 
     @Test

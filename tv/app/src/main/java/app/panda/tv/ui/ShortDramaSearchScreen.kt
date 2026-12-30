@@ -18,6 +18,7 @@ import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
 import app.panda.tv.model.SearchScope
 import app.panda.tv.model.StateAction
+import app.panda.tv.shortline.ShortDramaBlock
 import app.panda.tv.shortline.ShortDramaBlockLoader
 import app.panda.tv.shortline.ShortDramaCatalog
 import app.panda.tv.shortline.ShortDramaMoreKey
@@ -456,15 +457,7 @@ class ShortDramaSearchScreen(
                     .filter { it.itemTitle.contains(q, ignoreCase = true) || it.savedName.contains(q, ignoreCase = true) }
                 withContext(Dispatchers.Main.immediate) {
                     if (destroyed || query != q) return@withContext
-                    quarkItems.addAll(hits.map { r ->
-                        MediaItem(
-                            id = r.itemId,
-                            title = r.itemTitle.ifBlank { r.savedName }.ifBlank { "未命名" },
-                            type = MediaType.TV,
-                            genres = listOf(QuarkSaveLayout.DIR_SHORT),
-                            year = null,
-                        )
-                    })
+                    quarkItems.addAll(ShortDramaBlock.quarkItems(hits))
                 }
             }
             val shareDeferred = launch(Dispatchers.IO) {
@@ -555,7 +548,7 @@ class ShortDramaSearchScreen(
         }
         nav.toast("正在转存「${hit.title.take(16)}」…")
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { nav.app.tvBox.transferShare(hit.id, "", hit.title) } }
+            val result = withContext(Dispatchers.IO) { runCatching { nav.app.tvBox.transferShareResource(hit.id, hit.title) } }
             if (destroyed) return@launch
             val transfer = result.getOrNull()
             if (transfer == null) {

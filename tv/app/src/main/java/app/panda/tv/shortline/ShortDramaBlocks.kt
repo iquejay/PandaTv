@@ -1,6 +1,9 @@
 package app.panda.tv.shortline
 
 import app.panda.tv.model.MediaItem
+import app.panda.tv.model.MediaType
+import app.panda.tv.tvbox.QuarkSaveLayout
+import app.panda.tv.tvbox.QuarkTransferStore
 
 /** 短剧「更多」二级页的取数入口；可用短字符串序列化进导航 Bundle。 */
 sealed class ShortDramaMoreKey {
@@ -75,5 +78,20 @@ data class ShortDramaBlock(
 
         fun quarkRow(items: List<MediaItem>) =
             ShortDramaBlock("myquark", "我的夸克转存", items, moreKey = ShortDramaMoreKey.MY_QUARK, sourceTag = "quark")
+
+        /**
+         * 转存记录 → 短剧条目：只收真实落点分类为「短剧」的记录（旧记录按标题短剧标记兜底），
+         * 电影 / 电视剧 / 综艺等一律不进短剧页「我的夸克转存」行与搜索结果。
+         */
+        fun quarkItems(records: List<QuarkTransferStore.Record>): List<MediaItem> =
+            records.filter { QuarkSaveLayout.isShortDramaTransfer(it) }.map { r ->
+                MediaItem(
+                    id = r.itemId,
+                    title = r.itemTitle.ifBlank { r.savedName }.ifBlank { "未命名" },
+                    type = MediaType.TV,
+                    genres = listOf(QuarkSaveLayout.DIR_SHORT),
+                    year = null,
+                )
+            }
     }
 }

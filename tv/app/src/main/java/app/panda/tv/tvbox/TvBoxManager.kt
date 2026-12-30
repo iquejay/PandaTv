@@ -558,6 +558,13 @@ class TvBoxManager(
     /** 转存公开分享 → 本地条目（S2）：`saveQuarkShare` 成功后返回 `ql:` 条目；调用方注册到元数据表后 `nav.openPlayer(item.id)`。 */
     data class ShareTransfer(val item: MediaItem, val record: QuarkTransferStore.Record)
 
+    /** 分享搜索结果给的是 resourceId，须先解析出真实夸克 shareId / 提取码再转存。 */
+    suspend fun transferShareResource(resourceId: String, title: String): ShareTransfer {
+        val url = shareSearch.resolveLink(resourceId).getOrThrow()
+        val shareId = QuarkShareLinkParser.shareId(url) ?: error("这条分享链接格式不对")
+        return transferShare(shareId, QuarkShareLinkParser.passcode(url), title)
+    }
+
     suspend fun transferShare(
         shareId: String,
         pwd: String,

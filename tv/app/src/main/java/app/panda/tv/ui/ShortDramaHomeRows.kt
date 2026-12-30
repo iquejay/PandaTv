@@ -18,11 +18,12 @@ import app.panda.tv.shortline.ShortDramaMoreKey
 import app.panda.tv.shortline.ShortDramaRoute
 import app.panda.tv.shortline.ShortLineCategories
 import app.panda.tv.shortline.ShortLineRuntime
-import app.panda.tv.tvbox.QuarkSaveLayout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -70,14 +71,42 @@ class ShortDramaHomeRows(
     private var visible = false
     private var mainJob: Job? = null
     private var returnKey: String? = null
+    private var pendingMoreFocus: String? = null
 
     fun hasBlocks(): Boolean = blocks.isNotEmpty()
 
-    /** 从二级页返回后把焦点交回进入前那一行的「更多」入口。 */
-    fun restoreAfterReturn(): Boolean {
+    /**
+     * 从二级页返回：把焦点精确交回进入前那一行的「更多」按钮。
+     * 行已可见时立即聚焦；若行被回收/尚未布局，则记下 pending，在行重新 attach 时聚焦。
+     * 返回 true 表示目标行存在（即使焦点要等下一帧 attach），false 时交给页面默认焦点恢复。
+     */
+    fun consumeReturnFocus(): Boolean {
         val key = returnKey ?: return false
         returnKey = null
-        return focusBlock(key)
+        if (view.visibility != View.VISIBLE) return false
+        val idx = blocks.indexOfFirst { it.key == key }
+        if (idx < 0) {
+            pendingMoreFocus = null
+            return false
+        }
+        pendingMoreFocus = key
+        view.selectedPosition = idx
+        view.scrollToPosition(idx)
+        tryFocusPendingMore()
+        return true
+    }
+
+    private fun tryFocusPendingMore(): Boolean {
+        val key = pendingMoreFocus ?: return false
+        val idx = blocks.indexOfFirst { it.key == key }
+        if (idx < 0) {
+            pendingMoreFocus = null
+            return false
+        }
+        val vh = view.findViewHolderForAdapterPosition(idx) as? RowViewHolder ?: return false
+        if (!vh.focusMore()) return false
+        pendingMoreFocus = null
+        return true
     }
 
     fun onShown() {
@@ -91,6 +120,7 @@ class ShortDramaHomeRows(
 
     fun destroy() {
         destroyed = true
+        pendingMoreFocus = null
         mainJob?.cancel()
         loadJobs.values.forEach { it.cancel() }
         loadJobs.clear()
@@ -98,6 +128,7 @@ class ShortDramaHomeRows(
 
     /** 顶部「全部」chip 或回到首页后滚回第一行并把焦点交给内容区。 */
     fun focusFirst(): Boolean {
+        pendingMoreFocus = null
         if (view.visibility != View.VISIBLE || adapter.itemCount == 0) return false
         view.scrollToPosition(0)
         view.selectedPosition = 0
@@ -106,6 +137,7 @@ class ShortDramaHomeRows(
 
     /** 「更多类型」等入口：把焦点定位到指定行（如 `cat:战神`）。 */
     fun focusBlock(key: String): Boolean {
+        pendingMoreFocus = null
         if (view.visibility != View.VISIBLE) return false
         val idx = blocks.indexOfFirst { it.key == key }
         if (idx < 0) return false
@@ -127,6 +159,7 @@ class ShortDramaHomeRows(
 
     /** 初始化 / 重新加载线上分块；本地行（继续观看 / 我的夸克转存）只做刷新，不触发网络。 */
     fun load(freshProbe: Boolean = false) {
+        pendingMoreFocus = null
         mainJob?.cancel()
         loadJobs.values.forEach { it.cancel() }
         loadJobs.clear()
@@ -176,8 +209,11 @@ class ShortDramaHomeRows(
     private suspend fun fetchBlock(key: ShortDramaMoreKey) {
         if (destroyed) return
         val page = runCatching { withContext(Dispatchers.IO) { loader.page(key) } }.getOrNull()
+        // 被取消的协程不得写入 attempted，否则下一轮补拉会误以为该通道已成功尝试。
+        coroutineContext.ensureActive()
+        if (destroyed) return
         attempted.add(key.encode())
-        if (destroyed || page == null || page.items.isEmpty()) return
+        if (page == null || page.items.isEmpty()) return
         val block = when (key) {
             ShortDramaMoreKey.RANK -> ShortDramaBlock.rankRow(page.items.take(RANK_LIMIT))
             ShortDramaMoreKey.NEW -> ShortDramaBlock.newRow(page.items.take(NEW_LIMIT))
@@ -237,17 +273,7 @@ class ShortDramaHomeRows(
         }
     }
 
-    private fun quarkItems(): List<MediaItem> = nav.app.tvBox.transferRecords()
-        .filter { QuarkSaveLayout.isShortDramaTransfer(it) }
-        .map { r ->
-            MediaItem(
-                id = r.itemId,
-                title = r.itemTitle.ifBlank { r.savedName }.ifBlank { "未命名" },
-                type = app.panda.tv.model.MediaType.TV,
-                genres = listOf(QuarkSaveLayout.DIR_SHORT),
-                year = null,
-            )
-        }
+    private fun quarkItems(): List<MediaItem> = ShortDramaBlock.quarkItems(nav.app.tvBox.transferRecords())
 
     private fun submit(next: List<ShortDramaBlock>) {
         val old = blocks.toList()
@@ -385,6 +411,7 @@ class ShortDramaHomeRows(
             moreBtn.setOnClickListener {
                 b.moreKey?.let { mk ->
                     returnKey = b.key
+                    pendingMoreFocus = null
                     nav.openShortDramaMore(mk)
                 }
             }
@@ -394,6 +421,18 @@ class ShortDramaHomeRows(
         fun attach() {
             attached = true
             block?.let { cards.setItems(it) }
+            if (pendingMoreFocus != null && pendingMoreFocus == block?.key) {
+                // 从二级页返回时该行刚滚入 / 重新 attach：此时按钮已挂到窗口，下一帧聚焦「更多」。
+                this@ShortDramaHomeRows.view.post {
+                    if (pendingMoreFocus == block?.key) tryFocusPendingMore()
+                }
+            }
+        }
+
+        /** 聚焦本行行尾「更多」按钮；行未挂载或按钮不可见时返回 false。 */
+        fun focusMore(): Boolean {
+            if (moreBtn.visibility != View.VISIBLE || !moreBtn.isShown) return false
+            return moreBtn.requestFocus()
         }
 
         fun detach() {

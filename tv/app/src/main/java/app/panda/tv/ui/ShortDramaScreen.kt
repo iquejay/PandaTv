@@ -16,6 +16,7 @@ import app.panda.tv.model.MediaType
 import app.panda.tv.tvbox.MediaHit
 import app.panda.tv.tvbox.QrCodeRenderer
 import app.panda.tv.tvbox.QuarkSaveLayout
+import app.panda.tv.shortline.ShortDramaBlock
 import app.panda.tv.shortline.ShortDramaCatalog
 import app.panda.tv.shortline.ShortDramaMoreKey
 import app.panda.tv.shortline.ShortDramaRoute
@@ -199,6 +200,9 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         })
         refreshHeader()
     }
+
+    override fun restoreReturnFocus(): Boolean =
+        sourceMode == MODE_LINE && homeRows.consumeReturnFocus()
 
     override fun onShown() {
         refreshHeader()
@@ -395,12 +399,12 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         if (sourceMode == MODE_LINE) {
             loading = false
             homeRows.onShown()
-            // 从二级页返回时沿用已加载分块并补齐未完成通道，再把焦点交回原来那一行；首次 / 重试 / 重新探测才整体重拉。
+            // 从二级页返回时沿用已加载分块并补齐未完成通道；首次 / 重试 / 重新探测才整体重拉。
+            // 焦点恢复由 restoreContentFocus() 在返回后的布局帧里把焦点交回原行行尾「更多」。
             if (forceBlocks || homeRows.needsReload()) {
                 homeRows.load()
             } else {
                 homeRows.ensurePending()
-                homeRows.restoreAfterReturn()
             }
             return
         }
@@ -410,18 +414,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 val mapped: List<MediaItem> = when (sourceMode) {
                     MODE_QUARK -> withContext(Dispatchers.IO) {
                         // 只展示短剧类转存记录（PandaTV转存/短剧，兼容标题带短剧标记的旧记录），电影 / 电视剧 / 综艺不混入。
-                        val list = nav.app.tvBox.transferRecords()
-                            .filter { QuarkSaveLayout.isShortDramaTransfer(it) }
-                            .map { r ->
-                                MediaItem(
-                                    id = r.itemId,
-                                    title = r.itemTitle.ifBlank { r.savedName }.ifBlank { "未命名" },
-                                    type = MediaType.TV,
-                                    genres = listOf(QuarkSaveLayout.DIR_SHORT),
-                                    year = null,
-                                )
-                            }
-                        fillPosters(list)
+                        fillPosters(ShortDramaBlock.quarkItems(nav.app.tvBox.transferRecords()))
                     }
                     MODE_SHARE -> {
                         val keyword = searchQuery.ifBlank { WALL_KEYWORD }
@@ -918,7 +911,7 @@ class ShortDramaScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         scope.launch {
             // 分类按真实标题判定，不硬编码短剧目录，避免搜索「短剧」命中的电影 / 综艺混入。
             val result = withContext(Dispatchers.IO) {
-                runCatching { nav.app.tvBox.transferShare(hit.id, "", hit.title) }
+                runCatching { nav.app.tvBox.transferShareResource(hit.id, hit.title) }
             }
             if (destroyed) return@launch
             val transfer = result.getOrNull()

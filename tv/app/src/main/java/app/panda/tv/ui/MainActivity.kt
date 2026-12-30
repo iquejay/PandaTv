@@ -746,6 +746,7 @@ class MainActivity : Activity(), Navigator {
             focusRestoreQueued = prev.view.post {
                 try {
                     if (stack.lastOrNull() !== prev) return@post
+                    if (prev.restoreReturnFocus()) return@post
                     val target = prev.lastFocused
                     if (target != null && (target in launchers.values || target in navPills.values) && target.isShown) target.requestFocus()
                     else if (prev.pendingFocus != null) prev.restoreRouteFocus()
