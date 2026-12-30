@@ -15,18 +15,12 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import app.panda.tv.model.MediaItem
-import app.panda.tv.model.MediaType
 import app.panda.tv.model.SearchScope
 import app.panda.tv.model.StateAction
 import app.panda.tv.shortline.ShortDramaBlockLoader
-import app.panda.tv.shortline.ShortDramaCatalog
-import app.panda.tv.shortline.ShortDramaArtwork
 import app.panda.tv.shortline.ShortDramaMoreKey
 import app.panda.tv.shortline.ShortLineCategories
 import app.panda.tv.shortline.ShortLineRuntime
-import app.panda.tv.tvbox.MediaHit
-import app.panda.tv.tvbox.QuarkNameNormalizer
-import app.panda.tv.tvbox.QuarkSaveLayout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,7 +32,7 @@ import kotlinx.coroutines.withContext
 /**
  * 短剧独立搜索页（设计稿 06 / 07）：
  * 入口态提供最近搜索（SHORT_DRAMA scope）、热门词、类型快捷入口与「猜你想看」；
- * 结果态按「全部 / 内置短剧源 / 网盘公开分享」分栏，各来源独立分页不混排。
+ * 结果态只检索内置短剧源，按关键词游标分页。
  */
 class ShortDramaSearchScreen(
     ctx: Context,
@@ -109,18 +103,12 @@ class ShortDramaSearchScreen(
 
     private val runtime: ShortLineRuntime get() = nav.app.tvBox.shortLine()
     private val loader get() = ShortDramaBlockLoader(runtime)
-    private val filterBtns = LinkedHashMap<Source, LinearLayout>()
-    private val shareHits = HashMap<String, MediaHit>()
     private val lineItems = ArrayList<MediaItem>()
-    private val shareItems = ArrayList<MediaItem>()
     private val shown = ArrayList<MediaItem>()
     private val adapter = GridAdapter()
-    private var source = Source.ALL
     private var query = ""
     private var lineCursor = ""
     private var linePage = 1
-    private var sharePage = 1
-    private var shareHasMore = false
     private var lineHasMore = false
     private var loading = false
     private var loadingMore = false
@@ -145,18 +133,6 @@ class ShortDramaSearchScreen(
         barRow.addView(clearBtn)
         root.addView(barRow)
         root.addView(Theme.hairline(ctx))
-        for (s in Source.entries) {
-            val btn = Theme.pillButton(ctx, s.label, padH = 12, padV = 5, sp = 13f, quiet = true)
-            filterBtns[s] = btn
-            filters.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                if (filterBtns.size > 1) leftMargin = Theme.dp(ctx, 8)
-            })
-            btn.setOnClickListener {
-                source = s
-                refreshFilters()
-                refreshShown()
-            }
-        }
         filters.addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
         filters.addView(countTv)
         root.addView(filters)
@@ -363,7 +339,6 @@ class ShortDramaSearchScreen(
         // 防止同一个确认键的 ACTION_UP 二次触发「搜索」按钮把结果焦点又拉回按钮。
         searchBtn.isClickable = false
         query = q
-        source = Source.ALL
         showResults()
         nav.saveUser(StateAction.AddSearch(query, SearchScope.SHORT_DRAMA))
         load()
@@ -377,11 +352,8 @@ class ShortDramaSearchScreen(
     private fun clear() {
         query = ""
         lineItems.clear()
-        shareItems.clear()
-        shareHits.clear()
         shown.clear()
         lineCursor = ""
-        shareHasMore = false
         lineHasMore = false
         input.text.clear()
         showDiscovery()
@@ -400,29 +372,22 @@ class ShortDramaSearchScreen(
         discovery.visibility = View.GONE
         grid.visibility = View.VISIBLE
         filters.visibility = View.VISIBLE
-        refreshFilters()
+        refreshCount()
         if (contentBox.indexOfChild(loadingBox) < 0) {
             contentBox.addView(loadingBox, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
         loadingBox.visibility = View.VISIBLE
     }
 
-    private fun refreshFilters() {
-        for ((s, btn) in filterBtns) Theme.setPillSelected(btn, s == source)
-        countTv.text = "${displayItems().size} 部"
-    }
-
-    private fun displayItems(): List<MediaItem> = when (source) {
-        Source.ALL -> lineItems + shareItems
-        Source.LINE -> lineItems
-        Source.SHARE -> shareItems
+    private fun refreshCount() {
+        countTv.text = "${lineItems.size} 部"
     }
 
     private fun refreshShown() {
         shown.clear()
-        shown.addAll(displayItems())
+        shown.addAll(lineItems)
         adapter.notifyDataSetChanged()
-        refreshFilters()
+        refreshCount()
         loadingBox.visibility = View.GONE
         if (shown.isEmpty()) showEmpty() else clearOverlay()
     }
@@ -434,13 +399,9 @@ class ShortDramaSearchScreen(
         val q = query
         searchJob = scope.launch {
             lineItems.clear()
-            shareItems.clear()
-            shareHits.clear()
             lineCursor = ""
             linePage = 1
-            sharePage = 1
             lineHasMore = true
-            shareHasMore = true
             val lineDeferred = launch(Dispatchers.IO) {
                 val page = runCatching { loader.page(ShortDramaMoreKey.CATEGORY(q)) }.getOrNull()
                 if (destroyed || query != q) return@launch
@@ -448,77 +409,27 @@ class ShortDramaSearchScreen(
                 lineCursor = page?.cursor.orEmpty()
                 lineHasMore = lineCursor.isNotEmpty()
             }
-            val shareDeferred = launch(Dispatchers.IO) {
-                val raw = runCatching { nav.app.tvBox.shareSearch.search(q, 1).getOrNull() }.getOrNull().orEmpty()
-                    .filter { QuarkSaveLayout.isShortDramaShareTitle(it.title) && it.title.contains(q, ignoreCase = true) }
-                withContext(Dispatchers.Main.immediate) {
-                    if (destroyed || query != q) return@withContext
-                    raw.forEach { hit -> shareHits["share-tmp:${hit.id}"] = hit }
-                    shareItems.addAll(raw.map { hit -> MediaItem(id = "share-tmp:${hit.id}", title = hit.title, type = MediaType.TV, genres = emptyList(), year = null) })
-                    shareHasMore = raw.isNotEmpty()
-                }
-            }
             lineDeferred.join()
-            shareDeferred.join()
             if (destroyed || query != q) return@launch
             loading = false
             refreshShown()
-            // 公开分享条目只有标题，先出结果，再后台按剧名补海报，避免搜索等待。
-            enrichLocalPosters(q)
         }
     }
 
-    private suspend fun enrichLocalPosters(q: String) {
-        if (shareItems.isEmpty()) return
-        val filled = ShortDramaArtwork.fill(nav.app, runtime, shareItems)
-        if (destroyed || query != q) return
-        val byId = filled.associateBy { it.id }
-        var changed = false
-        shareItems.replaceAll { old -> byId[old.id]?.also { if (it.poster != old.poster) changed = true } ?: old }
-        if (changed) adapter.notifyDataSetChanged()
-    }
-
     private fun loadMore() {
-        if (destroyed || loading || loadingMore) return
+        if (destroyed || loading || loadingMore || !lineHasMore || lineCursor.isEmpty()) return
         loadingMore = true
         val q = query
         scope.launch {
             try {
-                val added = when {
-                    source == Source.LINE || (source == Source.ALL && lineHasMore && lineCursor.isNotEmpty()) -> {
-                        val next = withContext(Dispatchers.IO) { runCatching { loader.page(ShortDramaMoreKey.CATEGORY(q), lineCursor) }.getOrNull() }
-                        if (destroyed || query != q || next == null) false
-                        else {
-                            lineCursor = next.cursor
-                            lineHasMore = lineCursor.isNotEmpty()
-                            val existing = lineItems.map { it.id }.toHashSet()
-                            val fresh = next.items.filter { it.id !in existing }
-                            lineItems.addAll(fresh)
-                            fresh.isNotEmpty()
-                        }
-                    }
-                    source == Source.SHARE || (source == Source.ALL && shareHasMore) -> {
-                        val nextPage = sharePage + 1
-                        val raw = withContext(Dispatchers.IO) {
-                            runCatching { nav.app.tvBox.shareSearch.search(q, nextPage).getOrNull() }.getOrNull().orEmpty()
-                                .filter { QuarkSaveLayout.isShortDramaShareTitle(it.title) && "share-tmp:${it.id}" !in shareHits }
-                        }
-                        if (destroyed || query != q || raw.isEmpty()) {
-                            shareHasMore = false
-                            false
-                        } else {
-                            sharePage = nextPage
-                            raw.forEach { hit -> shareHits["share-tmp:${hit.id}"] = hit }
-                            shareItems.addAll(raw.map { hit -> MediaItem(id = "share-tmp:${hit.id}", title = hit.title, type = MediaType.TV, genres = emptyList(), year = null) })
-                            true
-                        }
-                    }
-                    else -> false
-                }
-                if (!destroyed && query == q && added) {
-                    refreshShown()
-                    enrichLocalPosters(q)
-                }
+                val next = withContext(Dispatchers.IO) { runCatching { loader.page(ShortDramaMoreKey.CATEGORY(q), lineCursor) }.getOrNull() }
+                if (destroyed || query != q || next == null) return@launch
+                lineCursor = next.cursor
+                lineHasMore = lineCursor.isNotEmpty()
+                val existing = lineItems.map { it.id }.toHashSet()
+                val fresh = next.items.filter { it.id !in existing }
+                lineItems.addAll(fresh)
+                if (fresh.isNotEmpty()) refreshShown()
             } finally {
                 loadingMore = false
             }
@@ -541,32 +452,6 @@ class ShortDramaSearchScreen(
         }
     }
 
-    /** 网盘公开分享：按真实标题判定分类后转存并播放。 */
-    private fun playShare(itemId: String) {
-        val hit = shareHits[itemId] ?: return
-        if (!QuarkSaveLayout.isShortDramaShareTitle(hit.title)) {
-            nav.toast("仅支持转存短剧分享")
-            return
-        }
-        nav.toast("正在转存「${hit.title.take(16)}」…")
-        scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { nav.app.tvBox.transferShareResource(hit.id, hit.title) } }
-            if (destroyed) return@launch
-            val transfer = result.getOrNull()
-            if (transfer == null) {
-                nav.toast("转存失败：${result.exceptionOrNull()?.message?.take(40) ?: "请稍后再试"}")
-                return@launch
-            }
-            runCatching { nav.app.douban.putLocalItem(transfer.item) }
-            ShortDramaCatalog.remember(transfer.item)
-            nav.openPlayer(transfer.item.id)
-        }
-    }
-
-    private enum class Source(val label: String) {
-        ALL("全部"), LINE("内置短剧源"), SHARE("网盘公开分享"),
-    }
-
     private inner class GridAdapter : RecyclerView.Adapter<GridAdapter.VH>() {
         init { setHasStableIds(true) }
         override fun getItemId(position: Int): Long = shown[position].id.hashCode().toLong()
@@ -575,18 +460,9 @@ class ShortDramaSearchScreen(
 
         override fun onBindViewHolder(holder: VH, position: Int) {
             val item = shown[position]
-            val fromShare = item.id in shareItems.map { it.id }
-            val origin = if (fromShare) "网盘分享" else "内置源"
-            val sub = listOfNotNull(origin, item.episodes?.let { "$it 集" }).joinToString(" · ")
-            holder.card.bind(
-                nav.app,
-                item,
-                subtitleOverride = sub,
-                allowExternalImage = fromShare,
-            )
-            val click = View.OnClickListener {
-                if (fromShare) playShare(item.id) else nav.openPlayer(item.id)
-            }
+            val sub = listOfNotNull(item.episodes?.let { "$it 集" }, item.genres.firstOrNull()).joinToString(" · ").ifEmpty { null }
+            holder.card.bind(nav.app, item, subtitleOverride = sub)
+            val click = View.OnClickListener { nav.openPlayer(item.id) }
             holder.card.setOnClickListener(click)
             holder.card.setOnLongClickListener { click.onClick(it); true }
         }
